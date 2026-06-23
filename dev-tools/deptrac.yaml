@@ -1,0 +1,379 @@
+deptrac:
+  paths:
+    - ../src
+
+  exclude_files:
+    - '#^Kernel.php$#'
+
+  ignore_uncovered_internal_classes: false
+
+  analyser:
+    types:
+      - class
+      - use
+
+  layers:
+    # =====================================================
+    # PHP Internals
+    # =====================================================
+
+    - name: PHP_DateTime
+      collectors:
+        - type: php_internal
+          value: 'DateTimeImmutable|DateTimeInterface|DateTimeZone|DateInterval'
+
+    - name: PHP_Exceptions
+      collectors:
+        - type: php_internal
+          value: 'Exception|RuntimeException|LogicException|InvalidArgumentException'
+
+    - name: PHP_Throwable
+      collectors:
+        - type: php_internal
+          value: 'Throwable'
+
+    - name: PHP_Reflection
+      collectors:
+        - type: php_internal
+          value: 'ReflectionClass|ReflectionMethod|ReflectionProperty|ReflectionParameter'
+
+    - name: PHP_SensitiveParameter
+      collectors:
+        - type: php_internal
+          value: 'SensitiveParameter'
+
+    # =====================================================
+    # Selective Vendors
+    # =====================================================
+
+    - name: Vendor_ApiDoc
+      collectors:
+        - type: composer
+          composerPath: composer.json
+          composerLockPath: composer.lock
+          packages:
+            - nelmio/api-doc-bundle
+            - zircote/swagger-php
+
+    - name: Vendor_Doctrine
+      collectors:
+        - type: composer
+          composerPath: composer.json
+          composerLockPath: composer.lock
+          packages:
+            - doctrine/doctrine-fixtures-bundle
+            - doctrine/dbal
+            - doctrine/orm
+            - doctrine/persistence
+            - symfony/doctrine-bridge
+            - doctrine/migrations
+
+    - name: Vendor_HTTP
+      collectors:
+        - type: composer
+          composerPath: composer.json
+          composerLockPath: composer.lock
+          packages:
+            - symfony/framework-bundle
+            - symfony/http-foundation
+            - symfony/http-kernel
+            - symfony/routing
+            - symfony/event-dispatcher
+            - symfony/validator
+
+    - name: Vendor_Messenger
+      collectors:
+        - type: composer
+          composerPath: composer.json
+          composerLockPath: composer.lock
+          packages:
+            - symfony/messenger
+
+    - name: Vendor_Monolog
+      collectors:
+        - type: composer
+          composerPath: composer.json
+          composerLockPath: composer.lock
+          packages:
+            - monolog/monolog
+
+    - name: Vendor_PSR_Log
+      collectors:
+        - type: composer
+          composerPath: composer.json
+          composerLockPath: composer.lock
+          packages:
+            - psr/log
+
+    - name: Vendor_PasswordHasher
+      collectors:
+        - type: composer
+          composerPath: composer.json
+          composerLockPath: composer.lock
+          packages:
+            - symfony/password-hasher
+
+    - name: Vendor_Security
+      collectors:
+        - type: composer
+          composerPath: composer.json
+          composerLockPath: composer.lock
+          packages:
+            - symfony/security-csrf
+            - symfony/security-core
+            - symfony/security-http
+
+    - name: Vendor_Uid
+      collectors:
+        - type: composer
+          composerPath: composer.json
+          composerLockPath: composer.lock
+          packages:
+            - symfony/uid
+
+    # =====================================================
+    # Shared
+    # =====================================================
+    - name: SharedKernel_Domain
+      collectors:
+        - type: directory
+          value: src/SharedKernel/Domain/.*
+
+    - name: SharedKernel_Application
+      collectors:
+        - type: directory
+          value: src/SharedKernel/Application/.*
+
+    - name: SharedKernel_Infrastructure
+      collectors:
+        - type: directory
+          value: src/SharedKernel/Infrastructure/.*
+
+    # =====================================================
+    # Health Check Context
+    # =====================================================
+    #    - name: HealthCheck_Domain
+    #      collectors:
+    #        - type: directory
+    #          value: src/HealthCheck/Domain/.*
+
+    - name: HealthCheck_Application
+      collectors:
+        - type: directory
+          value: src/HealthCheck/Application/.*
+
+    - name: HealthCheck_Infrastructure
+      collectors:
+        - type: directory
+          value: src/HealthCheck/Infrastructure/.*
+
+    - name: HealthCheck_Presentation
+      collectors:
+        - type: directory
+          value: src/HealthCheck/Presentation/.*
+
+    # =====================================================
+    # User Bounded Context
+    # =====================================================
+    - name: User_Domain
+      collectors:
+        - type: directory
+          value: src/User/Domain/.*
+
+    - name: User_Application_Command
+      collectors:
+        - type: directory
+          value: src/User/Application/Command/.*
+
+    - name: User_Application_EventProjection
+      collectors:
+        - type: directory
+          value: src/User/Application/EventProjection/.*
+
+    - name: User_Application_Query
+      collectors:
+        - type: directory
+          value: src/User/Application/Query/.*
+
+    - name: User_Infrastructure
+      collectors:
+        - type: directory
+          value: src/User/Infrastructure/.*
+
+    - name: User_Presentation
+      collectors:
+        - type: directory
+          value: src/User/Presentation/.*
+
+  ruleset:
+    # =====================================================
+    # Bounded-context dependency template (reference, not enforced)
+    # =====================================================
+    # Every bounded context follows the same hexagonal + CQRS layering. Below is
+    # a fictitious `<Context>` showing which layers each layer MAY depend on; copy
+    # it when scaffolding a new context. Deptrac forbids ALL inter-layer
+    # dependencies by default, so a layer may use only what is listed here (plus
+    # itself) and anything not listed is a violation.
+    #
+    # <Context>_Domain:
+    #   # Pure business core: entities, value objects, domain events, repository
+    #   # interfaces. May use ONLY language primitives and the shared domain.
+    #   # NEVER the framework, an ORM, HTTP, or another context, because that
+    #   # couples business rules to infrastructure and breaks isolated testing.
+    #   - SharedKernel_Domain # base AggregateRoot / DomainEvent / shared VOs
+    #   - PHP_DateTime
+    #   - PHP_Exceptions
+    #   - PHP_Reflection # inherited via AggregateRoot::reconstitute()
+    #   - PHP_SensitiveParameter
+    #   - PHP_Throwable
+    #   # FORBIDDEN: Vendor_*, any other <OtherContext>_* layer.
+    #
+    # <Context>_Application_Command: # write-side use-case handlers
+    #   - <Context>_Domain
+    #   - <Context>_Application_EventProjection # dispatch projection messages
+    #   - SharedKernel_Domain
+    #   - SharedKernel_Application # CommandBus / QueryBus interfaces, PaginatedResult
+    #   - PHP_DateTime
+    #   - PHP_SensitiveParameter
+    #   - PHP_Throwable
+    #   # FORBIDDEN: Vendor_* and <Context>_Infrastructure; reach adapters only
+    #   #            through Application Port interfaces (dependency inversion).
+    #
+    # <Context>_Application_Query: # read-side handlers, return read-model DTOs
+    #   - <Context>_Domain
+    #   - SharedKernel_Domain
+    #   - SharedKernel_Application
+    #   - PHP_DateTime
+    #   - PHP_Throwable
+    #
+    # <Context>_Application_EventProjection: # project domain events into read models
+    #   - <Context>_Domain
+    #   - SharedKernel_Domain
+    #   - SharedKernel_Application
+    #   - PHP_DateTime
+    #   - PHP_Throwable
+    #
+    # <Context>_Application_Port: # outbound interfaces, implemented in Infrastructure
+    #   - <Context>_Domain
+    #   - SharedKernel_Domain
+    #   - PHP_DateTime
+    #   - PHP_Throwable
+    #   # The Port is the seam; its adapter lives in Infrastructure so Application
+    #   # stays framework-agnostic.
+    #
+    # <Context>_Infrastructure: # adapters: Doctrine repos, fixtures, framework glue
+    #   # The ONLY layer (with Presentation) allowed to import vendor code.
+    #   - <Context>_Application_Command
+    #   - <Context>_Application_EventProjection
+    #   - <Context>_Application_Query
+    #   - <Context>_Application_Port
+    #   - <Context>_Domain
+    #   - SharedKernel_Domain
+    #   - SharedKernel_Application
+    #   - SharedKernel_Infrastructure
+    #   - Vendor_Doctrine
+    #   - Vendor_PasswordHasher
+    #   - Vendor_Security
+    #   - Vendor_Uid
+    #   - PHP_DateTime
+    #   - PHP_SensitiveParameter
+    #   - PHP_Throwable
+    #   # FORBIDDEN: another context's layers; integrate across contexts through
+    #   #            domain events / SharedKernel, never by direct coupling.
+    #
+    # <Context>_Presentation: # HTTP edge: controllers, request DTOs
+    #   - <Context>_Application_Command
+    #   - <Context>_Application_Query
+    #   - SharedKernel_Application
+    #   - Vendor_ApiDoc
+    #   - Vendor_HTTP
+    #   - Vendor_Uid
+    #   - PHP_DateTime
+    #   - PHP_Throwable
+    #   # FORBIDDEN: <Context>_Domain (return read-model DTOs from handlers, never
+    #   #            entities), <Context>_Infrastructure, and other contexts.
+
+    # =====================================================
+    # Shared
+    # =====================================================
+
+    SharedKernel_Domain:
+      - PHP_DateTime
+      - PHP_Exceptions
+      - PHP_Reflection
+
+    SharedKernel_Application:
+      - SharedKernel_Domain
+      - PHP_Exceptions
+
+    SharedKernel_Infrastructure:
+      - SharedKernel_Domain
+      - SharedKernel_Application
+      - Vendor_Doctrine
+      - Vendor_HTTP
+      - Vendor_Messenger
+      - Vendor_PSR_Log
+      - Vendor_Monolog
+      - PHP_Exceptions
+      - PHP_Throwable
+
+    # =====================================================
+    # HealthCheck Context
+    # =====================================================
+
+    HealthCheck_Infrastructure:
+      - HealthCheck_Application
+      - Vendor_Doctrine
+      - PHP_Throwable
+
+    HealthCheck_Presentation:
+      - HealthCheck_Application
+      - SharedKernel_Application
+      - Vendor_ApiDoc
+      - Vendor_HTTP
+
+    # =====================================================
+    # User Bounded Context
+    # =====================================================
+    User_Domain:
+      - SharedKernel_Domain
+      - PHP_DateTime
+      - PHP_Exceptions
+      - PHP_Reflection
+      - PHP_SensitiveParameter
+
+    User_Application_Command:
+      - User_Domain
+      - User_Application_EventProjection
+      - SharedKernel_Domain
+      - SharedKernel_Application
+      - PHP_SensitiveParameter
+      - PHP_Throwable
+
+    User_Application_EventProjection:
+      - User_Domain
+      - SharedKernel_Application
+
+    User_Application_Query:
+      - User_Domain
+      - SharedKernel_Application
+      - PHP_DateTime
+
+    User_Infrastructure:
+      - User_Domain
+      - SharedKernel_Application
+      - Vendor_Doctrine
+      - Vendor_PasswordHasher
+      - Vendor_Uid
+      - Vendor_Security
+      - PHP_DateTime
+      - PHP_SensitiveParameter
+
+    User_Presentation:
+      - User_Application_Query
+      - User_Application_Command
+      - SharedKernel_Application
+      - Vendor_ApiDoc
+      - Vendor_HTTP
+      - Vendor_Uid
+      - PHP_DateTime

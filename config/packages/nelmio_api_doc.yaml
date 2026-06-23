@@ -1,0 +1,27 @@
+parameters:
+  # Fallback when DEFAULT_URI is not set in the environment.
+  env(DEFAULT_URI): 'http://localhost'
+
+nelmio_api_doc:
+  documentation:
+    info:
+      title: API
+      description: 'Generated project API (replace this description in your project)'
+      version: 1.0.0
+      contact:
+        name: API Support
+        email: support@example.com
+    servers:
+      - url: '%env(DEFAULT_URI)%'
+        description: Local development server
+    components:
+      securitySchemes:
+        Bearer:
+          type: http
+          scheme: bearer
+          bearerFormat: JWT
+  areas:
+    default:
+      path_patterns:
+        - ^/v\d+/
+        - ^/health

@@ -1,0 +1,255 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ─── Functions ────────────────────────────────────────────────────────────────
+
+#--------------------------------------------------
+# Function:
+#   githooks::pre_push::run_phpstan
+#
+# Description:
+#   Run PHPStan for the pre-push hook.
+#
+# Arguments:
+#   N/A
+#
+# Returns:
+#   0 when PHPStan passes
+#   E_PRE_PUSH_PHPSTAN when PHPStan fails
+#
+# Outputs:
+#   Writes progress and error messages via output.sh
+#
+# Globals:
+#   E_PRE_PUSH_PHPSTAN (read)
+#
+# Side Effects:
+#   N/A
+#
+# Example:
+#   githooks::pre_push::run_phpstan
+#--------------------------------------------------
+githooks::pre_push::run_phpstan() {
+    local output
+
+    output::print_pending 'running phpstan'
+
+    if ! output="$(make phpstan 2>&1)"
+    then
+        output::print_error 'running phpstan' 'fix phpstan analytic report' "${output}"
+
+        return "${E_PRE_PUSH_PHPSTAN}"
+    fi
+
+    output::print_success 'phpstan'
+}
+[[ -v TEST_FLAG ]] || readonly -f githooks::pre_push::run_phpstan
+
+#--------------------------------------------------
+# Function:
+#   githooks::pre_push::run_coverage_php
+#
+# Description:
+#   Run PHP coverage checks for the pre-push hook.
+#
+# Arguments:
+#   N/A
+#
+# Returns:
+#   0 when coverage checks pass
+#   E_PRE_PUSH_COVERAGE_PHP when coverage checks fail
+#
+# Outputs:
+#   Writes progress and error messages via output.sh
+#
+# Globals:
+#   E_PRE_PUSH_COVERAGE_PHP (read)
+#
+# Side Effects:
+#   N/A
+#
+# Example:
+#   githooks::pre_push::run_coverage_php
+#--------------------------------------------------
+githooks::pre_push::run_coverage_php() {
+    local output
+
+    output::print_pending 'running php code coverage'
+
+    if ! output="$(make coverage-php 2>&1)"
+    then
+        output::print_error 'running php code coverage' 'fix php coverage report' "${output}"
+
+        return "${E_PRE_PUSH_COVERAGE_PHP}"
+    fi
+
+    output::print_success 'php code coverage'
+}
+[[ -v TEST_FLAG ]] || readonly -f githooks::pre_push::run_coverage_php
+
+#--------------------------------------------------
+# Function:
+#   githooks::pre_push::run_test_php_functional
+#
+# Description:
+#   Run PHP functional tests for the pre-push hook.
+#
+# Arguments:
+#   N/A
+#
+# Returns:
+#   0 when functional tests pass
+#   E_PRE_PUSH_TEST_PHP_FUNCTIONAL when functional tests fail
+#
+# Outputs:
+#   Writes progress and error messages via output.sh
+#
+# Globals:
+#   E_PRE_PUSH_TEST_PHP_FUNCTIONAL (read)
+#
+# Side Effects:
+#   N/A
+#
+# Example:
+#   githooks::pre_push::run_test_php_functional
+#--------------------------------------------------
+githooks::pre_push::run_test_php_functional() {
+    local output
+
+    output::print_pending 'running php functional tests'
+
+    if ! output="$(make test-php-functional 2>&1)"
+    then
+        output::print_error 'running php functional tests' 'fix php functional test report' "${output}"
+
+        return "${E_PRE_PUSH_TEST_PHP_FUNCTIONAL}"
+    fi
+
+    output::print_success 'php functional tests'
+}
+[[ -v TEST_FLAG ]] || readonly -f githooks::pre_push::run_test_php_functional
+
+#--------------------------------------------------
+# Function:
+#   githooks::pre_push::validate_database_migrations
+#
+# Description:
+#   Run migration validation for the pre-push hook and wrap its display.
+#
+# Arguments:
+#   N/A
+#
+# Returns:
+#   0 when migration validation passes
+#   E_PRE_PUSH_MIGRATIONS_VALIDATE when migration validation fails
+#
+# Outputs:
+#   Writes progress and error messages via output.sh
+#
+# Globals:
+#   E_PRE_PUSH_MIGRATIONS_VALIDATE (read)
+#
+# Side Effects:
+#   N/A
+#
+# Example:
+#   githooks::pre_push::validate_database_migrations
+#--------------------------------------------------
+githooks::pre_push::validate_database_migrations() {
+    local output
+
+    output::print_pending 'validating database migrations'
+
+    if ! output="$(db::migrations::validate 2>&1)"
+    then
+        output::print_error 'validating database migrations' 'fix migration validation report' "${output}"
+
+        return "${E_PRE_PUSH_MIGRATIONS_VALIDATE}"
+    fi
+
+    output::print_success 'database migrations'
+}
+[[ -v TEST_FLAG ]] || readonly -f githooks::pre_push::validate_database_migrations
+
+#--------------------------------------------------
+# Function:
+#   githooks::pre_push::main
+#
+# Description:
+#   Orchestrate the pre-push checks.
+#
+# Arguments:
+#   N/A
+#
+# Returns:
+#   0 when all checks pass
+#   Bitwise OR of failing check error codes otherwise
+#
+# Outputs:
+#   Writes progress and result messages via output.sh
+#
+# Globals:
+#   N/A
+#
+# Side Effects:
+#   N/A
+#
+# Example:
+#   githooks::pre_push::main
+#--------------------------------------------------
+githooks::pre_push::main() {
+    local -i exit_code
+    local -i run_code
+
+    trap output::cleanup EXIT
+    trap 'exit 130' SIGINT
+    trap 'exit 143' SIGTERM
+
+    output::print_stage '🚀' 'Running pre-push checks'
+
+    exit_code=0
+
+    run_code=0
+    githooks::pre_push::run_phpstan || run_code=$?
+    exit_code=$(( exit_code | run_code ))
+
+    run_code=0
+    githooks::pre_push::run_coverage_php || run_code=$?
+    exit_code=$(( exit_code | run_code ))
+
+    run_code=0
+    githooks::pre_push::run_test_php_functional || run_code=$?
+    exit_code=$(( exit_code | run_code ))
+
+    run_code=0
+    githooks::pre_push::validate_database_migrations || run_code=$?
+    exit_code=$(( exit_code | run_code ))
+
+    return "${exit_code}"
+}
+[[ -v TEST_FLAG ]] || readonly -f githooks::pre_push::main
+
+# ─── Constants / globals ──────────────────────────────────────────────────────
+
+if [[ -z "${PROJECT_ROOT:-}" ]]
+then
+    PROJECT_ROOT=
+    PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+
+    [[ -v TEST_FLAG ]] || readonly PROJECT_ROOT
+fi
+
+# ─── Imports ──────────────────────────────────────────────────────────────────
+
+# shellcheck source=colors.sh
+source "${PROJECT_ROOT}/dev-tools/lib/colors.sh"
+# shellcheck source=exit-codes.sh
+source "${PROJECT_ROOT}/dev-tools/lib/exit-codes.sh"
+# shellcheck source=output.sh
+source "${PROJECT_ROOT}/dev-tools/lib/output.sh"
+# shellcheck source=db-migrations-validate.sh
+source "${PROJECT_ROOT}/dev-tools/lib/db-migrations-validate.sh"
+
+# ─── Execute ──────────────────────────────────────────────────────────────────
+
+[[ "${BASH_SOURCE[0]}" != "$0" ]] || githooks::pre_push::main "$@"

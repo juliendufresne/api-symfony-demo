@@ -1,0 +1,14 @@
+when@prod:
+  sentry:
+    dsn: '%env(default::SENTRY_DSN)%'
+    options:
+      environment: '%kernel.environment%'
+      release: '%env(default::APP_VERSION)%'
+      send_default_pii: false
+      ignore_exceptions:
+        - Symfony\Component\HttpKernel\Exception\NotFoundHttpException
+        - Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException
+        - Symfony\Component\Security\Core\Exception\AuthenticationException
+        - Symfony\Component\Validator\Exception\ValidationFailedException
+        - Symfony\Component\ErrorHandler\Error\FatalError
+      traces_sample_rate: 1.0

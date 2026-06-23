@@ -1,0 +1,68 @@
+doctrine:
+  dbal:
+    default_connection: default
+    connections:
+      default:
+        url: '%env(resolve:DATABASE_URL)%'
+        profiling_collect_backtrace: '%kernel.debug%'
+  orm:
+    default_entity_manager: default
+    entity_managers:
+      default:
+        connection: default
+        validate_xml_mapping: true
+        naming_strategy: doctrine.orm.naming_strategy.underscore
+        identity_generation_preferences:
+          Doctrine\DBAL\Platforms\PostgreSQLPlatform: identity
+        auto_mapping: true
+        mappings:
+          App:
+            is_bundle: false
+            dir: '%kernel.project_dir%/src'
+            prefix: 'App\'
+            alias: App
+
+when@test:
+  doctrine:
+    dbal:
+      connections:
+        default:
+          # "TEST_TOKEN" is typically set by ParaTest
+          dbname_suffix: '_test%env(default::TEST_TOKEN)%'
+        admin:
+          url: '%env(resolve:ADMIN_DATABASE_URL)%'
+          dbname_suffix: '_test%env(default::TEST_TOKEN)%'
+    orm:
+      entity_managers:
+        admin:
+          connection: admin
+          naming_strategy: doctrine.orm.naming_strategy.underscore
+          mappings:
+            App:
+              is_bundle: false
+              dir: '%kernel.project_dir%/src'
+              prefix: 'App\'
+              alias: App
+
+when@prod:
+  doctrine:
+    orm:
+      entity_managers:
+        default:
+          metadata_cache_driver:
+            type: pool
+            pool: doctrine.system_cache_pool
+          query_cache_driver:
+            type: pool
+            pool: doctrine.system_cache_pool
+          result_cache_driver:
+            type: pool
+            pool: doctrine.result_cache_pool
+
+  framework:
+    cache:
+      pools:
+        doctrine.result_cache_pool:
+          adapter: cache.app
+        doctrine.system_cache_pool:
+          adapter: cache.system

@@ -1,0 +1,33 @@
+framework:
+  cache:
+    # Unique name of your app: used to compute stable namespaces for cache keys.
+    #prefix_seed: your_vendor_name/app_name
+
+    # Dev default: filesystem adapter. Fast enough locally; no external service needed.
+    # Overridden per environment below.
+
+    pools:
+      # Dedicated pool for the rate limiter.
+      # Dev: null adapter — rate limiting is not enforced locally.
+      # Overridden in when@test and when@prod below.
+      cache.rate_limiter: null
+
+when@test:
+  framework:
+    cache:
+      # Array adapter: in-memory, zero I/O, no cross-test pollution.
+      app: cache.adapter.array
+      pools:
+        cache.rate_limiter:
+          adapter: cache.adapter.array
+
+when@prod:
+  framework:
+    cache:
+      # PostgreSQL-backed via the existing Doctrine DBAL connection (see ADR-013).
+      # Zero additional infrastructure; shares the RDS instance already in use.
+      app: cache.adapter.doctrine_dbal
+      default_doctrine_dbal_provider: 'doctrine.dbal.default_connection'
+      pools:
+        cache.rate_limiter:
+          adapter: cache.adapter.doctrine_dbal

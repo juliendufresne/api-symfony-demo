@@ -1,0 +1,30 @@
+# Exclude local vendor/ from the Docker build context.
+# The production image uses the vendor/ installed by the vendor stage (composer install --no-dev).
+# Without this, a local vendor/ directory would be copied by `COPY . ./` in the build stage.
+# The Dockerfile guards against this with an explicit COPY --from=vendor, but excluding it
+# here keeps the build context small and makes the intent unambiguous.
+vendor/
+
+# Runtime-generated files. Created at container startup; not needed in the image.
+var/
+
+# Environment files. Never bake .env values into an image; all vars are injected at runtime.
+.env*
+
+# Development and tooling artefacts
+.git/
+.github/
+.idea/
+.vscode/
+dev-tools/
+docs/
+tests/
+
+# Exclude ops/infra (not needed in image)
+ops/infra/
+
+# Exclude ops/docker except for the files the Dockerfile COPYs into the image
+ops/docker/
+!ops/docker/app/Caddyfile.development
+!ops/docker/app/Caddyfile.production
+!ops/docker/app/conf.d/

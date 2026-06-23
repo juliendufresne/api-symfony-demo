@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ─── Functions ────────────────────────────────────────────────────────────────
+
+db::migrations::validate::main() {
+    db::migrations::validate "$@"
+}
+[[ -v TEST_FLAG ]] || readonly -f db::migrations::validate::main
+
+# ─── Constants / globals ──────────────────────────────────────────────────────
+if [[ -z "${PROJECT_ROOT:-}" ]]
+then
+    PROJECT_ROOT=
+    PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+fi
+
+# ─── Imports ──────────────────────────────────────────────────────────────────
+
+source "${PROJECT_ROOT}/dev-tools/lib/db-migrations-validate.sh"
+
+# ─── Execute ──────────────────────────────────────────────────────────────────
+
+[[ "${BASH_SOURCE[0]}" != "$0" ]] || db::migrations::validate::main "$@"

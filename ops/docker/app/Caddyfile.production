@@ -1,0 +1,80 @@
+{
+    # ALB terminates TLS — container listens on plain HTTP port 80
+    auto_https off
+
+    # Disable the admin API — not needed in production and reduces attack surface
+    admin off
+
+    frankenphp {
+        worker {
+            file /app/public/index.php
+            # Override via FRANKENPHP_WORKER_NUM env var; see docs/306-production-tuning.md
+            num {$FRANKENPHP_WORKER_NUM:4}
+        }
+    }
+
+    order php_server before file_server
+}
+
+# Bind to the port ECS passes via the PORT env var (default 80 for local runs).
+# The ECS task definition sets PORT=8080; the ALB target group hits 8080.
+# Do NOT replace :{$PORT:80} with a hostname — the image must be domain-agnostic
+# so it works across preview, staging, and production environments.
+:{$PORT:80} {
+    root * /app/public
+
+    # Compress large responses (JSON payloads > ~1 KB benefit meaningfully)
+    encode zstd gzip
+
+    header {
+        # Prevents MIME-type sniffing — browsers must honour Content-Type.
+        # Without this, legacy browsers could execute a JSON response as a script.
+        X-Content-Type-Options "nosniff"
+
+        # Blocks this response from being embedded in <iframe>/<frame>/<object>.
+        # DENY is correct for a pure JSON API; a web UI would need SAMEORIGIN.
+        X-Frame-Options "DENY"
+
+        # Sends no Referer header on outbound links — avoids leaking API endpoint
+        # paths in third-party request logs.
+        Referrer-Policy "no-referrer"
+
+        # Blocks all resource loading (scripts, styles, images, frames).
+        # Safe for a pure JSON API; a web UI would need a permissive policy.
+        # Omitted in the development Caddyfile: Swagger UI requires inline assets.
+        Content-Security-Policy "default-src 'none'"
+
+        # Prevents any framed page from accessing geolocation, camera, microphone.
+        # Belt-and-suspenders with X-Frame-Options for browsers that support it.
+        Permissions-Policy "geolocation=(), camera=(), microphone=()"
+
+        # Forces HTTPS for this domain and all subdomains for 1 year.
+        # `preload` is omitted — it registers the domain in a public browser list
+        # that is difficult to reverse if HTTPS ever becomes temporarily unavailable.
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+        # Removes the Server header to avoid advertising Caddy's version.
+        -Server
+    }
+
+    php_server {
+        resolve_root_symlink false
+    }
+
+    # Logs must go to stdout — Fargate has no persistent volume, and the ECS
+    # log driver ships stdout/stderr to CloudWatch automatically.
+    log {
+        output stdout
+        format json
+    }
+
+    # Static asset serving — uncomment if you add a frontend to this project.
+    # For a pure API this block does nothing (no .css/.js/.woff files to serve).
+    #
+    # @static {
+    #     file
+    #     path *.ico *.css *.js *.gif *.jpg *.jpeg *.png *.svg *.woff *.woff2
+    # }
+    # header @static Cache-Control "public, max-age=31536000, immutable"
+    # file_server @static
+}

@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ─── Functions ────────────────────────────────────────────────────────────────
+
+db::roles::setup::main() {
+    db::roles::setup "$@"
+}
+[[ -v TEST_FLAG ]] || readonly -f db::roles::setup::main
+
+# ─── Constants / globals ──────────────────────────────────────────────────────
+if [[ -z "${PROJECT_ROOT:-}" ]]
+then
+    PROJECT_ROOT=
+    PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+fi
+
+# ─── Imports ──────────────────────────────────────────────────────────────────
+
+source "${PROJECT_ROOT}/dev-tools/lib/db-roles-setup.sh"
+
+# ─── Execute ──────────────────────────────────────────────────────────────────
+
+[[ "${BASH_SOURCE[0]}" != "$0" ]] || db::roles::setup::main "$@"

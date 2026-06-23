@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=../../vendor/symfony/dependency-injection/Loader/schema/services.schema.json
+services:
+  _defaults:
+    autowire: true
+    autoconfigure: true
+
+  App\HealthCheck\Infrastructure\Doctrine\DoctrineSystemHealth:
+    arguments:
+      $connection: '@doctrine.dbal.default_connection'
+
+  App\HealthCheck\Application\Port\SystemHealthPort: '@App\HealthCheck\Infrastructure\Doctrine\DoctrineSystemHealth'
+
+  App\HealthCheck\Application\Query\GetHealthCheck\GetHealthCheckHandler:
+    tags:
+      - { name: messenger.message_handler, bus: query.bus }
+
+parameters: {}

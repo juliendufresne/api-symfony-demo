@@ -1,0 +1,24 @@
+framework:
+  messenger:
+    default_bus: command.bus
+    buses:
+      command.bus:
+        middleware:
+          - doctrine_transaction
+      query.bus:
+        middleware: []
+
+    transports:
+      sync: 'sync://'
+      async:
+        dsn: 'doctrine://default?auto_setup=false'
+        options:
+          queue_name: projections
+
+    # Messages with no routing entry are handled synchronously by default.
+    # If a bounded context needs async routing, declare it in a messenger_<context>.yaml file in this directory.
+when@test:
+  framework:
+    messenger:
+      transports:
+        async: 'sync://'

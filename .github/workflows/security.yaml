@@ -1,0 +1,104 @@
+# .github/workflows/security.yaml
+# CVE dependency scan and license check for Composer dependencies.
+# - CVE low/medium: warning only (logged, pipeline continues)
+# - CVE high/critical: pipeline failure
+# - License: fails if any production dependency uses a non-approved license
+# - Secrets: scans git history for leaked credentials via Gitleaks
+# Runs independently of ci.yaml. Does not require the app Docker image or vendor/.
+name: Security
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  workflow_dispatch:
+
+jobs:
+  audit:
+    if: "!contains(github.event.pull_request.labels.*.name, 'no-ci')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      USED_MAJOR_VERSION: 2
+
+    steps:
+      - name: Checkout
+        # https://github.com/actions/checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: CVE scan - all severities (warning)
+        continue-on-error: true
+        run: |
+          docker run --rm \
+              -v "$(pwd):/app" -w /app \
+              -e GIT_CONFIG_COUNT=1 \
+              -e GIT_CONFIG_KEY_0=safe.directory \
+              -e GIT_CONFIG_VALUE_0=/app \
+              composer:"${USED_MAJOR_VERSION}" audit
+
+      - name: CVE scan - high/critical (fail pipeline)
+        run: |
+          docker run --rm \
+              -v "$(pwd):/app" -w /app \
+              -e GIT_CONFIG_COUNT=1 \
+              -e GIT_CONFIG_KEY_0=safe.directory \
+              -e GIT_CONFIG_VALUE_0=/app \
+              composer:"${USED_MAJOR_VERSION}" audit --min-severity=high
+
+  licenses:
+    if: "!contains(github.event.pull_request.labels.*.name, 'no-ci')"
+    name: License check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        # https://github.com/actions/checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Check production dependency licenses
+        run: |
+          jq -r '
+            .packages[] |
+            .name as $pkg |
+            (.license // ["UNKNOWN"]) |
+            if length == 0 then ["UNKNOWN"] else . end |
+            .[] |
+            "\(.) \($pkg)"
+          ' composer.lock \
+            | grep -Ev '^(MIT|ISC|BSD-2-Clause|BSD-3-Clause|Apache-2.0|CC0-1.0|CC-BY-3.0|CC-BY-4.0|0BSD|Unlicense|BlueOak-1.0.0|Python-2.0|LGPL-2.1-only|LGPL-3.0-only) ' \
+            | tee /tmp/disallowed.txt
+          if [[ -s /tmp/disallowed.txt ]]
+          then
+            echo "Disallowed licenses found in production dependencies."
+            exit 1
+          fi
+
+  secrets:
+    if: "!contains(github.event.pull_request.labels.*.name, 'no-ci')"
+    name: Secret scanning
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+
+    steps:
+      - name: Checkout
+        # https://github.com/actions/checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+
+      - name: Scan for secrets
+        # https://github.com/gitleaks/gitleaks-action
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Organizations need a Gitleaks license: https://gitleaks.io/
+          # GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}

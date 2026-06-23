@@ -1,0 +1,145 @@
+# Destroy Preview
+#
+# Tears down ephemeral preview environments when a PR is closed.
+#
+# Sequence:
+#   1. Read Terraform outputs (graceful: empty state → skip schema teardown)
+#   2. DROP SCHEMA preview_N CASCADE via bootstrap ECS task (before infra is destroyed)
+#   3. terraform destroy — removes ECS service, RDS instance, ALB rule, DNS record
+#   4. Delete pr-N ECR image
+#
+# Runs on every PR close regardless of label — if no preview environment was ever
+# provisioned, terraform output returns empty strings and the schema teardown is
+# skipped; terraform destroy is a no-op against empty state.
+#
+# Required GitHub Repository Variables (vars.*):
+#   ECR_REPOSITORY      - ECR repo name without registry URL (e.g. my-project)
+#   DEV_DOMAIN          - Base domain for preview URLs (e.g. devdomain.com)
+#   TF_STATE_BUCKET     - S3 bucket for Terraform state
+#   TF_LOCK_TABLE       - DynamoDB table for state locking
+#   AWS_REGION          - AWS region (e.g. us-east-1)
+#   PROJECT_NAME        - Project name matching infra/main deployment
+#
+# Required GitHub Environment Variables (vars.* scoped to the `preview` environment):
+#   CLOUDFLARE_ZONE_ID  - Cloudflare zone ID for dev domain
+#
+# Required GitHub Repository Secrets (secrets.*):
+#   AWS_ROLE_ARN                - OIDC IAM role ARN for GitHub Actions
+#   CLOUDFLARE_API_TOKEN        - Cloudflare API token with DNS edit permissions
+#
+# DB credentials are NOT required here — they are stored in the shared preview-shared
+# workspace and referenced by Terraform state. terraform destroy reads what it needs from
+# the managed SSM parameters; no password vars are required for destroy.
+
+name: Destroy Preview
+
+on:
+  pull_request:
+    types: [closed]
+
+jobs:
+  destroy:
+    environment: preview
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+
+    steps:
+      - name: Checkout
+        # https://github.com/actions/checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Configure AWS credentials
+        # https://github.com/aws-actions/configure-aws-credentials
+        uses: aws-actions/configure-aws-credentials@d979d5b3a71173a29b74b5b88418bfda9437d885 # v6.1.1
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform
+        # https://github.com/hashicorp/setup-terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+
+      - name: Terraform init
+        working-directory: ops/infra/environments/preview
+        run: |
+          terraform init \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+            -backend-config="key=preview/pr-${{ github.event.number }}/terraform.tfstate" \
+            -backend-config="dynamodb_table=${{ vars.TF_LOCK_TABLE }}" \
+            -backend-config="region=${{ env.AWS_REGION }}"
+
+      - name: Read Terraform outputs
+        id: tf
+        working-directory: ops/infra/environments/preview
+        run: |
+          # Graceful fallback: if the preview was never deployed (empty state),
+          # terraform output returns a non-zero exit code. We catch that and
+          # set outputs to empty strings so the teardown step is skipped.
+          echo "cluster=$(terraform output -raw ecs_cluster_name 2>/dev/null || echo '')"              >> "$GITHUB_OUTPUT"
+          echo "schema_task_def=$(terraform output -raw schema_task_definition_arn 2>/dev/null || echo '')" >> "$GITHUB_OUTPUT"
+          echo "subnets=$(terraform output -raw public_subnet_ids_csv 2>/dev/null || echo '')"         >> "$GITHUB_OUTPUT"
+          echo "migration_sg=$(terraform output -raw ecs_migration_sg_id 2>/dev/null || echo '')"     >> "$GITHUB_OUTPUT"
+
+      - name: Drop schema preview_${{ github.event.number }}
+        # Best-effort: if this step fails (e.g. cluster was never created) we still
+        # proceed to terraform destroy, which removes the ECS resources and all their data.
+        # Runs as admin_preview using ADMIN_DATABASE_URL — no master credentials needed.
+        # admin_preview owns schemas it created, so DROP SCHEMA requires no elevated privileges.
+        if: steps.tf.outputs.cluster != ''
+        run: |
+          PR_SCHEMA="preview_${{ github.event.number }}"
+          SQL_B64=$(base64 -w0 ops/infra/scripts/db-drop-schema.sql)
+          DROP_CMD='echo "$SQL_B64" | base64 -d | psql "$ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 -v schema_name="$DB_SCHEMA"'
+
+          OVERRIDES=$(jq -n \
+            --arg sql_b64 "$SQL_B64" \
+            --arg cmd "$DROP_CMD" \
+            --arg schema "$PR_SCHEMA" \
+            '{containerOverrides:[{name:"schema",command:["/bin/sh","-c",$cmd],environment:[{name:"SQL_B64",value:$sql_b64},{name:"DB_SCHEMA",value:$schema}]}]}')
+
+          TASK_ARN=$(aws ecs run-task \
+            --cluster "${{ steps.tf.outputs.cluster }}" \
+            --task-definition "${{ steps.tf.outputs.schema_task_def }}" \
+            --launch-type FARGATE \
+            --network-configuration "awsvpcConfiguration={subnets=[${{ steps.tf.outputs.subnets }}],securityGroups=[${{ steps.tf.outputs.migration_sg }}],assignPublicIp=ENABLED}" \
+            --overrides "$OVERRIDES" \
+            --query 'tasks[0].taskArn' \
+            --output text)
+
+          echo "Waiting for schema drop task $TASK_ARN …"
+          aws ecs wait tasks-stopped \
+            --cluster "${{ steps.tf.outputs.cluster }}" \
+            --tasks "$TASK_ARN"
+
+          EXIT_CODE=$(aws ecs describe-tasks \
+            --cluster "${{ steps.tf.outputs.cluster }}" \
+            --tasks "$TASK_ARN" \
+            --query 'tasks[0].containers[0].exitCode' \
+            --output text)
+          echo "Drop exit code: $EXIT_CODE"
+          # Non-zero exit is logged but does not abort — terraform destroy cleans up regardless
+          [[ "$EXIT_CODE" == "0" ]] || echo "Warning: schema drop exited $EXIT_CODE (terraform destroy will still run)"
+
+      - name: Terraform destroy
+        working-directory: ops/infra/environments/preview
+        run: |
+          terraform destroy -auto-approve \
+            -var="pr_number=${{ github.event.number }}" \
+            -var="dev_domain=${{ vars.DEV_DOMAIN }}"
+        env:
+          TF_VAR_cloudflare_api_token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TF_VAR_cloudflare_zone_id: ${{ vars.CLOUDFLARE_ZONE_ID }}
+          TF_VAR_aws_region: ${{ vars.AWS_REGION }}
+          TF_VAR_tf_state_bucket: ${{ vars.TF_STATE_BUCKET }}
+          TF_VAR_project_name: ${{ vars.PROJECT_NAME }}
+          TF_VAR_image_uri: 'destroying' # dummy value. Not used during destroy
+
+      - name: Delete preview ECR image
+        run: |
+          aws ecr batch-delete-image \
+            --repository-name "${{ vars.ECR_REPOSITORY }}" \
+            --image-ids imageTag="pr-${{ github.event.number }}"

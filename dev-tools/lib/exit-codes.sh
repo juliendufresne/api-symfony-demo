@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ─── Guard ────────────────────────────────────────────────────────────────────
+
+[[ -z "${EXIT_CODES_LOADED:-}" ]] || return 0
+readonly EXIT_CODES_LOADED=1
+
+# ─── Constants / globals ──────────────────────────────────────────────────────
+
+# db-create exit codes
+E_SELECT_ERROR=3 # query to check if database exist failed unexpectedly
+E_DB_EXIST=4 # database already exist
+E_CREATE_ERROR=5 # query to create database failed unexpectedly
+
+export E_SELECT_ERROR
+export E_DB_EXIST
+export E_CREATE_ERROR
+
+# check-migrations
+E_CONFIG_ERROR=2
+E_MIGRATION_PREPARE=3
+E_MIGRATION_UP=4
+E_MIGRATION_DOWN=5
+E_DIFF_FAILED=6
+
+export E_CONFIG_ERROR
+export E_MIGRATION_PREPARE
+export E_MIGRATION_UP
+export E_MIGRATION_DOWN
+export E_DIFF_FAILED
+
+# install exit codes
+E_ARGS=2
+E_INSTALL_DOCKER_DOWN=3
+E_INSTALL_CUSTOMIZE_DOCKER_ENV=4
+E_INSTALL_DOCKER_NOT_INSTALLED=5
+E_INSTALL_DOCKER_NOT_RUNNING=6
+E_INSTALL_TRAEFIK_CHECK=7
+E_INSTALL_TRAEFIK_START=8
+E_INSTALL_CERT=9
+E_INSTALL_APP_IMAGE=10
+E_INSTALL_DEV_TOOLS_IMAGE=11
+E_INSTALL_COMPOSER=12
+E_INSTALL_JWT_KEYS=13
+E_INSTALL_LAUNCH=14
+E_INSTALL_DB_CHECK=15
+E_INSTALL_DB_CREATE=16
+E_INSTALL_DB_ROLES=17
+E_INSTALL_DB_MIGRATE=18
+E_INSTALL_DB_FIXTURES=19
+
+export E_ARGS
+export E_INSTALL_DOCKER_DOWN
+export E_INSTALL_CUSTOMIZE_DOCKER_ENV
+export E_INSTALL_DOCKER_NOT_INSTALLED
+export E_INSTALL_DOCKER_NOT_RUNNING
+export E_INSTALL_TRAEFIK_CHECK
+export E_INSTALL_TRAEFIK_START
+export E_INSTALL_CERT
+export E_INSTALL_APP_IMAGE
+export E_INSTALL_DEV_TOOLS_IMAGE
+export E_INSTALL_COMPOSER
+export E_INSTALL_JWT_KEYS
+export E_INSTALL_LAUNCH
+export E_INSTALL_DB_CHECK
+export E_INSTALL_DB_CREATE
+export E_INSTALL_DB_ROLES
+export E_INSTALL_DB_MIGRATE
+export E_INSTALL_DB_FIXTURES
+
+# pre-push max code should be 128 as they are all combined to a global exit code
+E_PRE_PUSH_PHPSTAN=4
+E_PRE_PUSH_COVERAGE_PHP=8
+E_PRE_PUSH_TEST_PHP_FUNCTIONAL=16
+E_PRE_PUSH_MIGRATIONS_VALIDATE=32
+
+export E_PRE_PUSH_PHPSTAN
+export E_PRE_PUSH_COVERAGE_PHP
+export E_PRE_PUSH_TEST_PHP_FUNCTIONAL
+export E_PRE_PUSH_MIGRATIONS_VALIDATE

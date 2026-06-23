@@ -1,0 +1,20 @@
+{
+  $schema: 'https://raw.githubusercontent.com/infection/infection/master/resources/schema.json',
+  source: {
+    directories: ['../src'],
+    excludes: ['Kernel.php'],
+  },
+  logs: {
+    text: '../var/coverage/infection/infection.txt',
+    html: '../var/coverage/infection/infection.html',
+    summary: '../var/coverage/infection/summary.txt',
+  },
+  mutators: {
+    '@default': true,
+  },
+  testFramework: 'phpunit',
+  testFrameworkOptions: '--testsuite=Unit',
+  threads: 'max',
+  minMsi: 100,
+  minCoveredMsi: 100,
+}

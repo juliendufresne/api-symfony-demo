@@ -1,0 +1,8 @@
+# Twig is only used in dev environment for nelmio/api-doc-bundle UIs.
+when@dev:
+  twig:
+    file_name_pattern: '*.twig'
+
+#when@test:
+#  twig:
+#    strict_variables: true

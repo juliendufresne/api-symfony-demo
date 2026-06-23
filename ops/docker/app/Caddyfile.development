@@ -1,0 +1,44 @@
+{
+    # ALB terminates TLS — container listens on plain HTTP port 80
+    auto_https off
+
+    frankenphp {
+        worker {
+            file /app/public/index.php
+            # Watch only source directories — never var/ (cache) or vendor/ (deps).
+            # Watching var/cache triggers thousands of events on first boot when Symfony
+            # generates the DI container, causing a worker reload storm that segfaults PHP.
+            watch /app/config
+            watch /app/src
+            watch /app/composer.lock
+            watch /app/.env
+            watch /app/.env.local
+        }
+    }
+
+    order php_server before file_server
+}
+
+# Bind to PORT env var (default 80) — matches the production Caddyfile pattern.
+:{$PORT:80} {
+    root * /app/public
+
+    header {
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "no-referrer"
+        Permissions-Policy "geolocation=(), camera=(), microphone=()"
+        # No CSP — Swagger UI served at /doc requires inline scripts and styles
+        # No HSTS — development runs over plain HTTP inside Docker
+        -Server
+    }
+
+    php_server {
+        resolve_root_symlink false
+    }
+
+    log {
+        output stdout
+        format json
+    }
+}

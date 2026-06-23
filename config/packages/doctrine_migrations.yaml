@@ -1,0 +1,12 @@
+doctrine_migrations:
+  migrations_paths:
+    # namespace is arbitrary but should be different from App\Migrations
+    # as migrations classes should NOT be autoloaded
+    'DoctrineMigrations': '%kernel.project_dir%/migrations'
+  custom_template: '%kernel.project_dir%/migrations/migration.tpl'
+  enable_profiler: false
+  services:
+    # Override the default DbalMigrationFactory so every migration receives
+    # the app DB role and schema name injected from env vars (DB_ROLE_APP,
+    # DB_SCHEMA). These are set on the migration ECS task at deploy time.
+    Doctrine\Migrations\Version\MigrationFactory: App\SharedKernel\Infrastructure\Doctrine\Migration\MigrationFactory

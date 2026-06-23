@@ -1,0 +1,73 @@
+name: Apply repository settings
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/settings/**
+      - .github/workflows/apply-settings.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apply:
+    name: Apply settings
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: repository-settings
+    env:
+      GH_TOKEN: ${{ secrets.SETTINGS_PAT }}
+      REPO: ${{ github.repository }}
+
+    steps:
+      - name: Checkout
+        # https://github.com/actions/checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Apply repository settings
+        run: |
+          gh api --method PATCH "repos/$REPO" --input .github/settings/repository.json
+
+      - name: Apply labels
+        run: |
+          jq -c '.[]' .github/settings/labels.json | while IFS= read -r label; do
+            name=$(printf '%s' "$label" | jq -r '.name')
+            encoded=$(printf '%s' "$name" | jq -sRr @uri)
+            if gh api "repos/$REPO/labels/$encoded" &>/dev/null; then
+              echo "Updating: $name"
+              gh api --method PATCH "repos/$REPO/labels/$encoded" --input <(printf '%s' "$label")
+            else
+              echo "Creating: $name"
+              gh api --method POST "repos/$REPO/labels" --input <(printf '%s' "$label")
+            fi
+          done
+
+      - name: Apply variables
+        run: |
+          jq -c '.[]' .github/settings/variables.json | while IFS= read -r variable; do
+            name=$(printf '%s' "$variable" | jq -r '.name')
+            if gh api "repos/$REPO/actions/variables/$name" &>/dev/null; then
+              echo "Updating variable: $name"
+              gh api --method PATCH "repos/$REPO/actions/variables/$name" --input <(printf '%s' "$variable")
+            else
+              echo "Creating variable: $name"
+              gh api --method POST "repos/$REPO/actions/variables" --input <(printf '%s' "$variable")
+            fi
+          done
+
+      - name: Apply rulesets
+        run: |
+          existing=$(gh api "repos/$REPO/rulesets" 2>/dev/null || echo '[]')
+          jq -c '.[]' .github/settings/rulesets.json | while IFS= read -r ruleset; do
+            name=$(printf '%s' "$ruleset" | jq -r '.name')
+            id=$(printf '%s' "$existing" | jq -r --arg n "$name" '.[] | select(.name == $n) | .id')
+            if [ -n "$id" ]; then
+              echo "Updating ruleset: $name (id: $id)"
+              gh api --method PUT "repos/$REPO/rulesets/$id" --input <(printf '%s' "$ruleset")
+            else
+              echo "Creating ruleset: $name"
+              gh api --method POST "repos/$REPO/rulesets" --input <(printf '%s' "$ruleset")
+            fi
+          done

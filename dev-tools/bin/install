@@ -1,0 +1,1237 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ─── Functions ────────────────────────────────────────────────────────────────
+
+#--------------------------------------------------
+# Function:
+#   install::interrupt <exit-status>
+#
+# Description:
+#   Handle an interrupt or termination signal by disabling setup traps,
+#   running the cleanup routine with the signal-specific exit status,
+#   and exiting with that same status.
+#
+# Arguments:
+#   <exit-status>  Exit status to use for cleanup and process exit
+#                  130 for SIGINT, 143 for SIGTERM
+#
+# Returns:
+#   Does not return. Exits the current shell process.
+#
+# Outputs:
+#   Writes nothing directly
+#
+# Globals:
+#   INSTALL_DIR             (read)
+#   _OUTPUT_PENDING_MESSAGE (read/write)
+#   _OUTPUT_SPINNER_PID     (read/write)
+#
+# Side Effects:
+#   Clears EXIT, SIGINT and SIGTERM traps to avoid recursive cleanup
+#   Runs output::cleanup
+#   Exits the current shell process
+#
+# Example:
+#   trap 'install::interrupt 130' SIGINT
+#   trap 'install::interrupt 143' SIGTERM
+install::interrupt() {
+    local exit_status="$1"
+
+    trap - EXIT SIGINT SIGTERM
+    output::cleanup "${exit_status}"
+    return "${exit_status}"
+}
+[[ -v TEST_FLAG ]] || readonly -f install::interrupt
+
+#--------------------------------------------------
+# Function:
+#   install::configure::stop_app
+#
+# Description:
+#   Stop the project Docker containers using docker compose down.
+#
+# Arguments:
+#   N/A
+#
+# Returns:
+#   0 on success
+#   E_INSTALL_LAUNCH when the containers fail to stop
+#
+# Outputs:
+#   Writes progress and error messages to stdout
+#
+# Globals:
+#   PROJECT_ROOT (read)
+#
+# Side Effects:
+#   Stops the Docker containers for the project
+#
+# Example:
+#   install::configure::stop_app
+#--------------------------------------------------
+install::configure::stop_app() {
+    local output
+
+    output::print_pending 'stopping docker app'
+
+    if ! output="$(make -C "${PROJECT_ROOT}" --no-print-directory down 2>&1)"
+    then
+        output::print_error 'stopping docker app' 'failed to stop docker app' "${output}"
+
+        return "${E_INSTALL_DOCKER_DOWN}"
+    fi
+
+    output::print_success 'docker app stopped'
+}
+[[ -v TEST_FLAG ]] || readonly -f install::configure::stop_app
+
+#--------------------------------------------------
+# Function:
+#   install::configure::git_hooks
+#
+# Description:
+#   Configure the repository to use .githooks as the hooks directory.
+#   Skips configuration if already set correctly.
+#
+# Arguments:
+#   N/A
+#
+# Returns:
+#   0 Always
+#
+# Outputs:
+#   Writes a progress message to stdout
+#
+# Globals:
+#   N/A
+#
+# Side Effects:
+#   Updates git core.hooksPath to .githooks when not already set
+#
+# Example:
+#   install::configure::git_hooks
+#--------------------------------------------------
+install::configure::git_hooks() {
+    local current
+
+    current=$(git -C "${PROJECT_ROOT}" config core.hooksPath 2>/dev/null || true)
+    if [[ "${current}" != 'dev-tools/.githooks' ]]
+    then
+        git -C "${PROJECT_ROOT}" config core.hooksPath dev-tools/.githooks
+        output::print_success 'git hooks configured (dev-tools/.githooks)'
+    else
+        output::print_success 'git hooks already configured'
+    fi
+}
+[[ -v TEST_FLAG ]] || readonly -f install::configure::git_hooks
+
+#--------------------------------------------------
+# Function:
+#   install::configure::env_local_variable <name> <value>
+#
+# Description:
+#   Synchronize one Docker environment variable between ops/docker/.env and
+#   ops/docker/.env.local. The variable must exist in .env. If the requested
+#   value matches the .env value, the local override is removed. Otherwise, the
+#   local override is added or updated.
+#
+# Arguments:
+#   <name>   Environment variable name
+#   <value>  Desired value
+#
+# Returns:
+#   0 on success
+#   E_INSTALL_CUSTOMIZE_DOCKER_ENV when <name> is missing from ops/docker/.env
+#
+# Outputs:
+#   Writes progress, success, and error messages to stdout
+#
+# Globals:
+#   PROJECT_ROOT (read)
+#
+# Side Effects:
+#   May write, update, or remove entries in ${PROJECT_ROOT}/ops/docker/.env.local
+#   May remove ${PROJECT_ROOT}/ops/docker/.env.local when it becomes empty
+#
+# Example:
+#   install::configure::env_local_variable POSTGRES_PORT 5433
+#--------------------------------------------------
+install::configure::env_local_variable() {
+    local env_file
+    local env_value
+    local local_env_file
+    local local_value
+    local name
+    local tmp
+    local value
+
+    name="$1"
+    value="$2"
+
+    env_file="${PROJECT_ROOT}/ops/docker/.env"
+    local_env_file="${PROJECT_ROOT}/ops/docker/.env.local"
+
+    output::print_pending "configuring ${name}"
+
+    env_value="$(
+        set -a
+        # shellcheck source=/dev/null
+        [[ ! -f "${env_file}" ]] || source "${env_file}"
+        set +a
+
+        printf '%s' "${!name:-}"
+    )"
+
+    if [[ -z "${env_value}" ]]
+    then
+        output::print_error "configuring ${name}" "missing ${name} definition in ops/docker/.env"
+
+        return "${E_INSTALL_CUSTOMIZE_DOCKER_ENV}"
+    fi
+
+    local_value="$(
+        set -a
+        # shellcheck source=/dev/null
+        [[ ! -f "${local_env_file}" ]] || source "${local_env_file}"
+        set +a
+
+        printf '%s' "${!name:-}"
+    )"
+
+    if [[ "${env_value}" == "${value}" ]]
+    then
+        if [[ -n "${local_value}" ]]
+        then
+            tmp="$(mktemp)"
+
+            sed "/^${name}=/d" "${local_env_file}" > "${tmp}"
+            if [[ -s "${tmp}" ]]
+            then
+                mv "${tmp}" "${local_env_file}"
+            else
+                rm "${tmp}" "${local_env_file}"
+            fi
+        fi
+
+        output::print_success "using default ${name} (${value})"
+
+        return 0
+    fi
+
+    if [[ -z "${local_value}" ]]
+    then
+        printf '%s=%s\n' "${name}" "${value}" >> "${local_env_file}"
+        output::print_success "custom ${name} ${value} added to ops/docker/.env.local"
+
+        return 0
+    fi
+
+    if [[ "${local_value}" != "${value}" ]]
+    then
+        tmp="$(mktemp)"
+        sed "s/^${name}=.*/${name}=${value}/" "${local_env_file}" > "${tmp}" && mv "${tmp}" "${local_env_file}"
+
+        output::print_success "edited ${name} to ${value} in ops/docker/.env.local"
+
+        return 0
+    fi
+
+    output::print_success "${name} unchanged (${value}) in ops/docker/.env.local"
+}
+[[ -v TEST_FLAG ]] || readonly -f install::configure::env_local_variable
+
+#--------------------------------------------------
+# Function:
+#   install::configure::domain <domain>
+#
+# Description:
+#   Validate the domain and write DOMAIN and PROJECT_NAME to ops/docker/.env.local.
+#
+# Arguments:
+#   <domain>  The local development domain (e.g. myapp.localhost)
+#
+# Returns:
+#   0 on success
+#   E_ARGS (2) when the domain format is invalid
+#
+# Outputs:
+#   Writes progress and error messages to stdout
+#
+# Globals:
+#   PROJECT_ROOT (read)
+#
+# Side Effects:
+#   Writes DOMAIN and PROJECT_NAME to ${PROJECT_ROOT}/ops/docker/.env.local
+#
+# Example:
+#   install::configure::domain 'myapp.localhost'
+#--------------------------------------------------
+install::configure::domain() {
+    local domain
+    local project_name
+
+    domain="$1"
+
+    if ! [[ "${domain}" =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$ ]]
+    then
+        output::print_error 'editing ops/docker/.env.local file' \
+            "'${domain}' is not a valid hostname: use alphanumeric, hyphens, dots only"
+
+        return "${E_ARGS}"
+    fi
+
+    if ! [[ "${domain}" =~ \.localhost$ ]]
+    then
+        output::print_error 'editing ops/docker/.env.local file' \
+            "'${domain}' is not a valid hostname: must end with .localhost"
+
+        return "${E_ARGS}"
+    fi
+
+    project_name="${domain%.localhost}"
+
+    install::configure::env_local_variable DOMAIN "${domain}" || return $?
+    install::configure::env_local_variable PROJECT_NAME "${project_name}" || return $?
+}
+[[ -v TEST_FLAG ]] || readonly -f install::configure::domain
+
+#--------------------------------------------------
+# Function:
+#   install::configure::host_ids
+#
+# Description:
+#   Write HOST_UID and HOST_GID for the current user to ops/docker/.env.local.
+#
+# Arguments:
+#   N/A
+#
+# Returns:
+#   0 Always
+#
+# Outputs:
+#   Writes a progress message to stdout
+#
+# Globals:
+#   PROJECT_ROOT (read)
+#
+# Side Effects:
+#   Writes HOST_UID and HOST_GID to ${PROJECT_ROOT}/ops/docker/.env.local
+#
+# Example:
+#   install::configure::host_ids
+#--------------------------------------------------
+install::configure::host_ids() {
+    local name
+    local host_id
+
+    host_id="$(id -u)"
+    install::configure::env_local_variable 'HOST_UID' "${host_id}" || return $?
+
+    host_id="$(id -g)"
+    install::configure::env_local_variable 'HOST_GID' "${host_id}" || return $?
+}
+[[ -v TEST_FLAG ]] || readonly -f install::configure::host_ids
+
+#--------------------------------------------------
+# Function:
+#   install::configure::postgres_port
+#
+# Description:
+#   Find an available PostgreSQL host port and write POSTGRES_PORT to
+#   ops/docker/.env.local when it differs from the default value.
+#   Removes the local override when the default port can be used.
+#
+# Arguments:
+#   N/A
+#
+# Returns:
+#   0 Always
+#
+# Outputs:
+#   Writes a progress message to stdout
+#
+# Globals:
+#   PROJECT_ROOT (read)
+#
+# Side Effects:
+#   May write, update, or remove POSTGRES_PORT in
+#   ${PROJECT_ROOT}/ops/docker/.env.local
+#
+# Example:
+#   install::configure::postgres_port
+#--------------------------------------------------
+install::configure::postgres_port() {
+    local env_file
+    local env_port
+    local -i port
+
+    output::print_pending 'searching for a port available for postgres'
+
+    env_file="${PROJECT_ROOT}/ops/docker/.env"
+    local_env_file="${PROJECT_ROOT}/ops/docker/.env.local"
+
+    env_port="$(
+        set -a
+        # shellcheck source=/dev/null
+        [[ ! -f "${env_file}" ]] || source "${env_file}"
+        set +a
+
+        printf '%s' "${POSTGRES_PORT:-}"
+    )"
+
+    if [[ -z "${env_port}" ]]
+    then
+        output::print_error 'searching for a port available for postgres' 'missing POSTGRES_PORT definition in ops/docker/.env'
+
+        return "${E_INSTALL_CUSTOMIZE_DOCKER_ENV}"
+    fi
+
+    port="${env_port}"
+
+    # find available port
+    while ss -tlnH 2>/dev/null | awk '{print $4}' | grep -qE ":${port}$" || \
+          docker ps --format '{{.Ports}}' 2>/dev/null | grep -qE "(^|,\s*)[0-9.]*:${port}->"
+    do
+        port=$((port + 1))
+    done
+
+    output::print_success "Postgres port found (${port})"
+
+    install::configure::env_local_variable POSTGRES_PORT "${port}"
+}
+[[ -v TEST_FLAG ]] || readonly -f install::configure::postgres_port
+
+#--------------------------------------------------
+# Function:
+#   install::configure::generate_tls_cert
+#
+# Description:
+#   Generate a TLS certificate by running the cert helper script.
+#
+# Arguments:
+#   N/A
+#
+# Returns:
+#   0 on success
+#   E_INSTALL_CERT when cert generation fails
+#
+# Outputs:
+#   Writes progress and error messages to stdout
+#
+# Globals:
+#   N/A
+#
+# Side Effects:
+#   Generates TLS certificate files on disk
+#
+# Example:
+#   install::configure::generate_tls_cert
+#--------------------------------------------------
+install::configure::generate_tls_cert() {
+    local output
+
+    if ! output="$(make -C "${PROJECT_ROOT}" cert 2>&1)"
+    then
+        output::print_error 'TLS certificate generation' 'generation failed: see below for more information' "${output}"
+
+        return "${E_INSTALL_CERT}"
+    fi
+
+    output::print_success 'TLS certificate generated'
+}
+[[ -v TEST_FLAG ]] || readonly -f install::configure::generate_tls_cert
+
+#--------------------------------------------------
+# Function:
+#   install::docker::check_reachability
+#
+# Description:
+#   Verify Docker is installed and the daemon is accessible.
+#
+# Arguments:
+#   N/A
+#
+# Returns:
+#   0 on success
+#   E_INSTALL_DOCKER_NOT_INSTALLED when Docker is not installed
+#   E_INSTALL_DOCKER_NOT_RUNNING when the Docker daemon is not running
+#
+# Outputs:
+#   Writes progress and error messages to stdout
+#
+# Globals:
+#   N/A
+#
+# Side Effects:
+#   N/A
+#
+# Example:
+#   install::docker::check_reachability
+#--------------------------------------------------
+install::docker::check_reachability() {
+    if ! docker::is_installed
+    then
+        output::print_error 'checking docker' \
+            'Docker is not installed' \
+            'Install Docker, ensure it is in your PATH, then retry.'
+
+        return "${E_INSTALL_DOCKER_NOT_INSTALLED}"
+    fi
+
+    if ! docker::is_running
+    then
+        output::print_error 'checking docker' \
+            'Docker is not running' \
+            'Start Docker and retry.'
+
+        return "${E_INSTALL_DOCKER_NOT_RUNNING}"
+    fi
+
+    output::print_success 'docker is installed and running'
+}
+[[ -v TEST_FLAG ]] || readonly -f install::docker::check_reachability
+
+#--------------------------------------------------
+# Function:
+#   install::docker::traefik
+#
+# Description:
+#   Ensure the Traefik container is running. If it is not already
+#   running, start it via docker compose.
+#
+# Arguments:
+#   N/A
+#
+# Returns:
+#   0 when Traefik is running
+#   E_INSTALL_TRAEFIK_CHECK when the running state cannot be determined
+#   E_INSTALL_TRAEFIK_START when Traefik fails to start
+#
+# Outputs:
+#   Writes progress and error messages to stdout
+#
+# Globals:
+#   PROJECT_ROOT (read)
+#
+# Side Effects:
+#   May start the Traefik Docker container
+#
+# Example:
+#   install::docker::traefik
+#--------------------------------------------------
+install::docker::traefik() {
+    local -i exit_status
+    local output
+
+    output::print_pending 'starting traefik container'
+
+    if ! output="$(docker::traefik::running_id 2>&1)"
+    then
+        output::print_error 'fail to start traefik container' 'check docker is running' "${output}"
+
+        return "${E_INSTALL_TRAEFIK_CHECK}"
+    fi
+
+    if [[ -z "${output}" ]]
+    then
+        output="$(docker::traefik::start 2>&1)"
+        exit_status=$?
+        if [[ "${exit_status}" -ne 0 ]]
+        then
+            output::print_error 'fail to start traefik container' 'check error output for more details' "${output}"
+
+            return "${E_INSTALL_TRAEFIK_START}"
+        fi
+    fi
+
+    output::print_success 'traefik container is running'
+}
+[[ -v TEST_FLAG ]] || readonly -f install::docker::traefik
+
+#--------------------------------------------------
+# Function:
+#   install::docker::build_app_image
+#
+# Description:
+#   Build the project Docker image using docker compose.
+#
+# Arguments:
+#   N/A
+#
+# Returns:
+#   0 on success
+#   E_INSTALL_APP_IMAGE when the image build fails
+#
+# Outputs:
+#   Writes progress and error messages to stdout
+#
+# Globals:
+#   PROJECT_ROOT (read)
+#
+# Side Effects:
+#   Builds the Docker image for the project
+#
+# Example:
+#   install::docker::build_app_image
+#--------------------------------------------------
+install::docker::build_app_image() {
+    local -i exit_status
+    local output
+
+    output::print_pending 'building docker images'
+
+    if ! output="$(docker::app::build 2>&1)"
+    then
+        output::print_error 'building docker images' 'failed to build docker image' "${output}"
+
+        return "${E_INSTALL_APP_IMAGE}"
+    fi
+
+    output::print_success 'docker images built'
+}
+[[ -v TEST_FLAG ]] || readonly -f install::docker::build_app_image
+
+#--------------------------------------------------
+# Function:
+#   install::docker::build_dev_tools_image
+#
+# Description:
+#   Build the dev-tools Docker image from ops/docker/dev-tools/Dockerfile.
+#
+# Arguments:
+#   N/A
+#
+# Returns:
+#   0 on success
+#   E_INSTALL_DEV_TOOLS_IMAGE when the image build fails
+#
+# Outputs:
+#   Writes progress and error messages to stdout
+#
+# Globals:
+#   PROJECT_ROOT (read)
+#
+# Side Effects:
+#   Builds the dev-tools Docker image
+#
+# Example:
+#   install::docker::build_dev_tools_image
+#--------------------------------------------------
+install::docker::build_dev_tools_image() {
+    local -i exit_status
+    local output
+
+    output::print_pending 'building dev docker image'
+
+    if ! output="$(docker::dev_tools::build 2>&1)"
+    then
+        output::print_error 'building dev docker image' 'failed to build dev docker image' "${output}"
+
+        return "${E_INSTALL_DEV_TOOLS_IMAGE}"
+    fi
+
+    output::print_success 'dev docker image built'
+}
+[[ -v TEST_FLAG ]] || readonly -f install::docker::build_dev_tools_image
+
+# ─── App startup ──────────────────────────────────────────────────────────────
+
+#--------------------------------------------------
+# Function:
+#   install::app::composer_install
+#
+# Description:
+#   Install PHP dependencies via composer inside a one-off app container.
+#
+# Arguments:
+#   N/A
+#
+# Returns:
+#   0 on success
+#   E_INSTALL_COMPOSER when composer install fails
+#
+# Outputs:
+#   Writes progress and error messages to stdout
+#
+# Globals:
+#   PROJECT_ROOT (read)
+#
+# Side Effects:
+#   Populates vendor/ inside the project volume
+#
+# Example:
+#   install::app::composer_install
+#--------------------------------------------------
+install::app::composer_install() {
+    local output
+
+    output::print_pending 'installing composer packages'
+
+    if ! output="$(make -C "${PROJECT_ROOT}" --no-print-directory composer-install 2>&1)"
+    then
+        output::print_error 'installing composer packages' 'composer install failed' "${output}"
+
+        return "${E_INSTALL_COMPOSER}"
+    fi
+
+    output::print_success 'composer packages installed'
+}
+[[ -v TEST_FLAG ]] || readonly -f install::app::composer_install
+
+#--------------------------------------------------
+# Function:
+#   install::app::fix_code_before_start
+#
+# Description:
+#   Run code fixers before starting the Docker app. Fixes are applied early
+#   to avoid a frankenphp server segfault caused by too many simultaneous
+#   filesystem changes at startup.
+#
+# Arguments:
+#   N/A
+#
+# Returns:
+#   0 on success or when FIX_CODE is not set to 1
+#   non-zero when the fixer command fails
+#
+# Outputs:
+#   N/A
+#
+# Globals:
+#   FIX_CODE     (read) When set to 1, code fixers are run
+#   PROJECT_ROOT (read)
+#
+# Side Effects:
+#   May reformat source files via make fix-prettier
+#
+# Example:
+#   install::app::fix_code_before_start
+#--------------------------------------------------
+install::app::fix_code_before_start() {
+    if [[ "${FIX_CODE:-}" -eq 1 ]]
+    then
+        output::print_pending 'linting generated code'
+        make -C "${PROJECT_ROOT}" fix-php fix-prettier &>/dev/null || true
+        output::print_success 'generated code linted'
+    fi
+}
+[[ -v TEST_FLAG ]] || readonly -f install::app::fix_code_before_start
+
+#--------------------------------------------------
+# Function:
+#   install::app::generate_jwt_keys
+#
+# Description:
+#   Generates the RSA key pair used by LexikJWTAuthenticationBundle.
+#   Skips generation when config/jwt/private.pem already exists (idempotent).
+#
+# Arguments:
+#   N/A
+#
+# Returns:
+#   0 on success or when keys already exist
+#   E_INSTALL_JWT_KEYS when key generation fails
+#
+# Outputs:
+#   Writes progress and error messages to stdout
+#
+# Globals:
+#   PROJECT_ROOT (read)
+#
+# Side Effects:
+#   Creates config/jwt/private.pem and config/jwt/public.pem
+#
+# Example:
+#   install::app::generate_jwt_keys
+#--------------------------------------------------
+install::app::generate_jwt_keys() {
+    local output
+
+    if [[ -f "${PROJECT_ROOT}/config/jwt/private.pem" ]]
+    then
+        output::print_success 'JWT key pair already exists'
+
+        return 0
+    fi
+
+    output::print_pending 'generating JWT key pair'
+
+    if ! output="$(make -C "${PROJECT_ROOT}" --no-print-directory jwt-keys 2>&1)"
+    then
+        output::print_error 'generating JWT key pair' 'failed to generate JWT key pair' "${output}"
+
+        return "${E_INSTALL_JWT_KEYS}"
+    fi
+
+    output::print_success 'JWT key pair generated'
+}
+[[ -v TEST_FLAG ]] || readonly -f install::app::generate_jwt_keys
+
+#--------------------------------------------------
+# Function:
+#   install::app::launch
+#
+# Description:
+#   Start the project Docker containers using docker compose up -d.
+#
+# Arguments:
+#   N/A
+#
+# Returns:
+#   0 on success
+#   E_INSTALL_LAUNCH when the containers fail to start
+#
+# Outputs:
+#   Writes progress and error messages to stdout
+#
+# Globals:
+#   PROJECT_ROOT (read)
+#
+# Side Effects:
+#   Starts the Docker containers for the project
+#
+# Example:
+#   install::app::launch
+#--------------------------------------------------
+install::app::launch() {
+    local -i exit_status
+    local output
+
+    output::print_pending 'starting docker app'
+
+    if ! output="$(make -C "${PROJECT_ROOT}" --no-print-directory up 2>&1)"
+    then
+        output::print_error 'starting docker app' 'failed to start docker app' "${output}"
+
+        return "${E_INSTALL_LAUNCH}"
+    fi
+
+    output::print_success 'docker app started'
+}
+[[ -v TEST_FLAG ]] || readonly -f install::app::launch
+
+# ─── Database ─────────────────────────────────────────────────────────────────
+
+#--------------------------------------------------
+# Function:
+#   install::database::create <php_env> [<label>]
+#
+# Description:
+#   Creates the database for the given environment via the make db-create
+#   target (with allow_no_creation=false). Inspects the exit code to provide
+#   the appropriate progress message: created (exit 0), already exists (exit 4),
+#   or error on any other non-zero code.
+#
+# Arguments:
+#   <php_env>  Environment: 'dev' or 'test'
+#   <label>    (optional) Suffix appended to progress messages (e.g. ' for test')
+#
+# Returns:
+#   0 on success (created or already exists)
+#   E_INSTALL_DB_CHECK when the existence check fails
+#   E_INSTALL_DB_CREATE when the CREATE DATABASE query fails
+#
+# Outputs:
+#   Writes progress and error messages to stdout
+#
+# Globals:
+#   PROJECT_ROOT (read)
+#
+# Side Effects:
+#   May create the database in the running db container
+#
+# Example:
+#   install::database::create dev
+#   install::database::create test ' for test'
+#--------------------------------------------------
+install::database::create() {
+    local -i exit_status
+    local label
+    local output
+    local php_env
+
+    php_env="$1"
+    label="${2:-}"
+
+    output::print_pending "creating database${label}"
+
+    exit_status=0
+    output="$(db::create "${php_env}" 2>&1)" || exit_status=$?
+
+    case ${exit_status} in
+        0)
+            output::print_success "database created${label}"
+
+            return 0
+            ;;
+        3)
+            output::print_error "creating database${label}" "failed to check database existence${label}" "${output}"
+
+            return "${E_INSTALL_DB_CHECK}"
+            ;;
+        4)
+            output::print_success "database already exists${label}"
+
+            return 0
+            ;;
+        *)
+            output::print_error "creating database${label}" "failed to create database${label}" "${output}"
+
+            return "${E_INSTALL_DB_CREATE}"
+            ;;
+    esac
+}
+[[ -v TEST_FLAG ]] || readonly -f install::database::create
+
+#--------------------------------------------------
+# Function:
+#   install::database::bootstrap_roles <php_env> [<label>]
+#
+# Description:
+#   Bootstraps PostgreSQL roles and schema via the make db-roles-setup target.
+#   Idempotent — safe to re-run.
+#
+# Arguments:
+#   <php_env>  Environment: 'dev' or 'test'
+#   <label>    (optional) Suffix appended to progress messages (e.g. ' for test')
+#
+# Returns:
+#   0 on success
+#   E_INSTALL_DB_ROLES when the make target fails
+#
+# Outputs:
+#   Writes progress and error messages to stdout
+#
+# Globals:
+#   PROJECT_ROOT (read)
+#
+# Side Effects:
+#   Creates roles and the non-public schema in the running db container
+#
+# Example:
+#   install::database::bootstrap_roles dev
+#   install::database::bootstrap_roles test ' for test'
+#--------------------------------------------------
+install::database::bootstrap_roles() {
+    local label
+    local output
+    local php_env
+
+    php_env="$1"
+    label="${2:-}"
+
+    output::print_pending "bootstrapping database roles and schema${label}"
+
+    if ! output="$(make -C "${PROJECT_ROOT}" --no-print-directory db-roles-setup php_env="${php_env}" 2>&1)"
+    then
+        output::print_error "bootstrapping database roles and schema${label}" \
+            "failed to bootstrap database roles${label}" \
+            "${output}"
+
+        return "${E_INSTALL_DB_ROLES}"
+    fi
+
+    output::print_success "database roles and schema bootstrapped${label}"
+}
+[[ -v TEST_FLAG ]] || readonly -f install::database::bootstrap_roles
+
+#--------------------------------------------------
+# Function:
+#   install::database::migrate <php_env> [<label>]
+#
+# Description:
+#   Run Doctrine migrations via the Makefile db-migrate target. Delegates
+#   DATABASE_URL construction and APP_ENV injection to the Makefile, which
+#   applies dbname_suffix '_test' automatically when php_env=test.
+#
+# Arguments:
+#   <php_env>  PHP environment passed as php_env to make ('dev' or 'test')
+#   <label>    (optional) Suffix appended to progress messages (e.g. ' for test')
+#
+# Returns:
+#   0 on success
+#   E_INSTALL_DB_MIGRATE when the make target fails
+#
+# Outputs:
+#   Writes progress and error messages to stdout
+#
+# Globals:
+#   PROJECT_ROOT (read)
+#
+# Side Effects:
+#   Runs database migrations inside the running app container
+#
+# Example:
+#   install::database::migrate dev
+#   install::database::migrate test ' for test'
+#--------------------------------------------------
+install::database::migrate() {
+    local label
+    local output
+    local php_env
+
+    php_env="$1"
+    label="${2:-}"
+
+    output::print_pending "running database migrations${label}"
+
+    if ! output="$(make -C "${PROJECT_ROOT}" --no-print-directory db-migrate php_env="${php_env}" 2>&1)"
+    then
+        output::print_error "running database migrations${label}" \
+            "failed to run database migrations${label}" \
+            "${output}"
+
+        return "${E_INSTALL_DB_MIGRATE}"
+    fi
+
+    output::print_success "database migrations applied${label}"
+}
+[[ -v TEST_FLAG ]] || readonly -f install::database::migrate
+
+#--------------------------------------------------
+# Function:
+#   install::database::load_fixtures <php_env> [<label>]
+#
+# Description:
+#   Load Doctrine fixtures via the Makefile seed target. Delegates APP_ENV
+#   injection and admin DATABASE_URL construction to the Makefile, which
+#   applies dbname_suffix '_test' automatically when php_env=test.
+#
+# Arguments:
+#   <php_env>  PHP environment passed as php_env to make ('dev' or 'test')
+#   <label>    (optional) Suffix appended to progress messages (e.g. ' for test')
+#
+# Returns:
+#   0 on success
+#   E_INSTALL_DB_FIXTURES when the make target fails
+#
+# Outputs:
+#   Writes progress and error messages to stdout
+#
+# Globals:
+#   PROJECT_ROOT (read)
+#
+# Side Effects:
+#   Purges and reloads fixture data in the running app container
+#
+# Example:
+#   install::database::load_fixtures dev
+#   install::database::load_fixtures test ' for test'
+#--------------------------------------------------
+install::database::load_fixtures() {
+    local -i exit_status
+    local label
+    local output
+    local php_env
+
+    php_env="$1"
+    label="${2:-}"
+
+    output::print_pending "loading database fixtures${label}"
+
+    exit_status=0
+    output="$(make -C "${PROJECT_ROOT}" --no-print-directory db-fixtures php_env="${php_env}" 2>&1)" || exit_status=$?
+    if [[ "${exit_status}" -ne 0 ]]
+    then
+        output::print_error "loading database fixtures${label}" "failed to load database fixtures${label}" "${output}"
+
+        return "${E_INSTALL_DB_FIXTURES}"
+    fi
+
+    output::print_success "database fixtures loaded${label}"
+}
+[[ -v TEST_FLAG ]] || readonly -f install::database::load_fixtures
+
+#--------------------------------------------------
+# Function:
+#   install::database <php_env>
+#
+# Description:
+#   Full database initialisation for the given environment: create the database
+#   if needed, bootstrap roles and schema, run migrations, and load fixtures.
+#   Idempotent — safe to re-run.
+#
+#   For php_env=dev  the target database is DB_NAME.
+#   For php_env=test the target database is DB_NAME_test (doctrine appends
+#   dbname_suffix '_test' automatically when APP_ENV=test).
+#
+# Arguments:
+#   <php_env>  Environment to initialise: 'dev' or 'test'
+#
+# Returns:
+#   0 on success
+#   non-zero on any failure
+#
+# Outputs:
+#   Writes progress and error messages to stdout
+#
+# Globals:
+#   PROJECT_ROOT (read)
+#
+# Side Effects:
+#   Creates the database with roles, migrated schema and fixture data in the
+#   running db and app containers
+#
+# Example:
+#   install::database dev
+#   install::database test
+#--------------------------------------------------
+install::database() {
+    local label
+    local php_env
+
+    php_env="$1"
+
+    label=''
+
+    if [[ "${php_env}" == 'test' ]]
+    then
+        label=' for test'
+    fi
+
+    install::database::create "${php_env}" "${label}" || return $?
+    install::database::bootstrap_roles "${php_env}" "${label}" || return $?
+    install::database::migrate "${php_env}" "${label}" || return $?
+    install::database::load_fixtures "${php_env}" "${label}" || return $?
+}
+[[ -v TEST_FLAG ]] || readonly -f install::database
+
+# ─── Main ─────────────────────────────────────────────────────────────────────
+
+#--------------------------------------------------
+# Function:
+#   install::main [<domain>]
+#
+# Description:
+#   Entry point of the project install script. Installs the cleanup and
+#   signal traps, brings down any running Docker Compose stack so the
+#   install proceeds from a clean, deterministic state, configures the
+#   host UID and GID so bind-mounted files keep correct ownership,
+#   generates a browser-trusted TLS certificate, verifies Docker is
+#   reachable, ensures the shared Traefik reverse proxy is running,
+#   builds the project Docker image, installs the project's PHP
+#   dependencies via Composer, runs the code fixers over the
+#   generated code, generates the JWT key pair, starts the
+#   project's Docker containers, then creates the application database
+#   for the dev and test environments.
+#
+# Arguments:
+#   <domain>  (optional) Local development domain (e.g. myapp.localhost)
+#
+# Returns:
+#   0 on success
+#   E_ARGS (2) when domain validation fails
+#   E_INSTALL_DOCKER_DOWN when the running app fails to stop
+#   E_INSTALL_CUSTOMIZE_DOCKER_ENV when an environment variable is missing from ops/docker/.env
+#   E_INSTALL_CERT when TLS certificate generation fails
+#   E_INSTALL_DOCKER_NOT_INSTALLED when Docker is not installed
+#   E_INSTALL_DOCKER_NOT_RUNNING when the Docker daemon is not running
+#   E_INSTALL_TRAEFIK_CHECK when the Traefik running state cannot be determined
+#   E_INSTALL_TRAEFIK_START when Traefik fails to start
+#   E_INSTALL_APP_IMAGE when the Docker image build fails
+#   E_INSTALL_DEV_TOOLS_IMAGE when the dev-tools image build fails
+#   E_INSTALL_COMPOSER when composer install fails
+#   E_INSTALL_JWT_KEYS when JWT key generation fails
+#   E_INSTALL_LAUNCH when the app containers fail to start
+#   E_INSTALL_DB_CHECK when the database existence check fails
+#   E_INSTALL_DB_CREATE when the database creation fails
+#   E_INSTALL_DB_ROLES when database role bootstrapping fails
+#   E_INSTALL_DB_MIGRATE when database migrations fail
+#   E_INSTALL_DB_FIXTURES when fixture loading fails
+#
+# Outputs:
+#   Writes stage headers, progress and error messages to stdout
+#
+# Globals:
+#   PROJECT_ROOT (read)
+#
+# Side Effects:
+#   Installs EXIT, SIGINT and SIGTERM traps
+#   Runs output::cleanup on exit
+#   Stops the Docker containers for the project
+#   Configures git hooks
+#   Creates and populates ops/docker/.env.local
+#   Generates TLS certificate files
+#   May start the Traefik Docker container
+#   Builds the Docker image for the project
+#   Builds the dev-tools Docker image
+#   Populates vendor/ inside the project volume
+#   May reformat source files via make fix-prettier
+#   Generates the JWT key pair
+#   Starts the Docker containers for the project
+#   Creates the dev and test databases, bootstraps their roles and schema, runs
+#   their migrations, and loads their fixtures
+#
+# Example:
+#   install::main 'myapp.localhost'
+#   install::main
+#--------------------------------------------------
+install::main() {
+    local domain
+
+    domain="${1:-}"
+
+    trap 'output::cleanup "$?"' EXIT
+    trap 'install::interrupt 130 || true; exit 130' SIGINT
+    trap 'install::interrupt 143 || true; exit 143' SIGTERM
+
+    output::print_stage '⚙️' 'Configuring project'
+
+    install::configure::stop_app || return $?
+    install::configure::git_hooks || return $?
+
+    if [[ -n "${domain}" ]]
+    then
+        install::configure::domain "${domain}" || return $?
+    fi
+
+    install::configure::host_ids || return $?
+    install::configure::postgres_port || return $?
+    install::configure::generate_tls_cert || return $?
+
+    output::print_stage '🐳' 'Building Docker images'
+
+    install::docker::check_reachability || return $?
+    install::docker::traefik || return $?
+    install::docker::build_app_image || return $?
+    install::docker::build_dev_tools_image || return $?
+
+    output::print_stage '🚀' 'Starting application'
+
+    install::app::composer_install || return $?
+    install::app::fix_code_before_start || true
+    install::app::generate_jwt_keys || return $?
+    install::app::launch || return $?
+
+    output::print_stage '🗄️' 'Initializing database'
+
+    install::database dev || return $?
+    install::database test || return $?
+}
+[[ -v TEST_FLAG ]] || readonly -f install::main
+
+# ─── Constants / globals ──────────────────────────────────────────────────────
+
+if [[ -z "${PROJECT_ROOT:-}" ]]
+then
+    PROJECT_ROOT=
+    PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+
+    [[ -v TEST_FLAG ]] || readonly PROJECT_ROOT
+fi
+
+# ─── Imports ──────────────────────────────────────────────────────────────────
+
+# shellcheck source=db-create.sh
+source "${PROJECT_ROOT}/dev-tools/lib/db-create.sh"
+# shellcheck source=exit-codes.sh
+source "${PROJECT_ROOT}/dev-tools/lib/exit-codes.sh"
+# shellcheck source=docker.sh
+source "${PROJECT_ROOT}/dev-tools/lib/docker.sh"
+# shellcheck source=output.sh
+source "${PROJECT_ROOT}/dev-tools/lib/output.sh"
+
+# ─── Execute ──────────────────────────────────────────────────────────────────
+
+[[ "${BASH_SOURCE[0]}" != "$0" ]] || install::main "$@"

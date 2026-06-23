@@ -1,0 +1,433 @@
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  no-ci-audit:
+    if: contains(github.event.pull_request.labels.*.name, 'no-ci')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Audit - no-ci bypass applied
+        env:
+          ACTOR: ${{ github.actor }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          echo "::warning title=no-ci bypass::All CI quality checks were bypassed."
+          echo "Label:    no-ci"
+          echo "Actor:    $ACTOR"
+          echo "PR:       $PR_URL"
+          echo "Skipped:  Docker image build, Prettier, shellcheck, PHP-CS-Fixer, PHPStan, Deptrac, unit tests + coverage, functional tests"
+          echo "Note:     The no-ci label was applied manually. This bypass is intentional and traceable."
+
+  quality:
+    if: "!contains(github.event.pull_request.labels.*.name, 'no-ci')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # download artifacts via gh CLI
+      pull-requests: write # post PR annotations
+    env:
+      PROJECT_NAME: app # Fixes image tag to app-app:latest regardless of .env
+
+    steps:
+      - name: Checkout
+        # https://github.com/actions/checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+
+      - name: Set up Docker Buildx
+        # https://github.com/docker/setup-buildx-action
+        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
+
+      - name: Build dev-tools image
+        # Standalone Dockerfile: no COPY/ADD instructions, nothing from the context is used.
+        # https://github.com/docker/build-push-action
+        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7.2.0
+        with:
+          context: .
+          file: ops/docker/dev-tools/Dockerfile
+          load: true
+          tags: dev-tools:latest
+          cache-from: type=gha,scope=dev-tools-image
+          cache-to: type=gha,scope=dev-tools-image,mode=max
+
+      - name: Build Docker image
+        # https://github.com/docker/build-push-action
+        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7.2.0
+        with:
+          context: .
+          file: ops/docker/app/Dockerfile
+          target: dev
+          load: true
+          tags: app-app:latest
+          cache-from: type=gha,scope=app-image
+          cache-to: type=gha,scope=app-image,mode=max
+
+      - name: Cache postgres image
+        id: postgres-cache
+        # https://github.com/actions/cache
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: /tmp/postgres-image.tar
+          # Cache key covers compose.yaml because the postgres image tag is hardcoded
+          # there (not sourced from .env). If you move the tag to .env, add it here.
+          key: postgres-${{ hashFiles('ops/docker/compose.yaml') }}
+
+      - name: Load cached postgres image
+        if: steps.postgres-cache.outputs.cache-hit == 'true'
+        run: docker load -i /tmp/postgres-image.tar
+
+      - name: Pull postgres image
+        if: steps.postgres-cache.outputs.cache-hit != 'true'
+        run: |
+          docker compose -f ops/docker/compose.yaml --env-file ops/docker/.env pull db
+          IMAGE=$(docker compose -f ops/docker/compose.yaml --env-file ops/docker/.env config --format json \
+            | python3 -c "import json,sys; print(json.load(sys.stdin)['services']['db']['image'])")
+          [ -n "$IMAGE" ] || { echo "ERROR: could not determine db image name" >&2; exit 1; }
+          docker save "$IMAGE" -o /tmp/postgres-image.tar
+
+      - name: Cache vendor/
+        # https://github.com/actions/cache
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        id: vendor-cache
+        with:
+          path: vendor
+          key: ${{ runner.os }}-vendor-${{ hashFiles('composer.lock') }}
+          restore-keys: ${{ runner.os }}-vendor-
+
+      - name: Install dependencies
+        if: steps.vendor-cache.outputs.cache-hit != 'true'
+        run: |
+          docker compose -f ops/docker/compose.yaml --env-file ops/docker/.env run --no-build --rm --no-deps -T app \
+            composer install --no-interaction --no-progress --prefer-dist
+
+      - name: Validate composer.json
+        run: |
+          docker compose -f ops/docker/compose.yaml --env-file ops/docker/.env \
+            run --no-build --rm --no-deps -T app \
+            composer validate --strict --no-check-publish --no-interaction
+
+      - name: Restore cache php-cs-fixer
+        # https://github.com/actions/cache
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: var/cache/.php-cs-fixer.cache
+          key: php-cs-fixer-${{ github.ref_name }}-${{ hashFiles('dev-tools/.php-cs-fixer.dist.php') }}
+          restore-keys: |
+            php-cs-fixer-${{ github.ref_name }}-
+            php-cs-fixer-${{ github.base_ref }}-
+            php-cs-fixer-main-
+            php-cs-fixer-
+
+      - name: Lint (PHP-CS-Fixer)
+        run: |
+          docker compose -f ops/docker/compose.yaml --env-file ops/docker/.env \
+            run --no-build --rm --no-deps -T app \
+            vendor/bin/php-cs-fixer check --config dev-tools/.php-cs-fixer.dist.php --diff
+
+      - name: Restore Prettier cache
+        # https://github.com/actions/cache
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: var/cache/.prettier-cache
+          key: prettier-${{ github.ref_name }}-${{ hashFiles('dev-tools/prettier.config.cjs') }}
+          restore-keys: |
+            prettier-${{ github.ref_name }}-
+            prettier-${{ github.base_ref }}-
+            prettier-main-
+            prettier-
+
+      - name: Prettier (Markdown / YAML / JSON)
+        run: |
+          docker run --rm -v "$(pwd):/work" dev-tools:latest \
+            prettier --config dev-tools/prettier.config.cjs --ignore-path dev-tools/.prettierignore \
+              --cache --cache-strategy metadata --cache-location=var/cache/.prettier-cache \
+              --check "**/*.md" "**/*.yaml" "**/*.yml" "**/*.json"
+
+      - name: shellcheck
+        run: |
+          shell_scripts=$(git ls-files -z --cached --others --exclude-standard \
+              | xargs -0 -I{} sh -c '[ -f "$$1" ] && printf "%s\0" "$$1"' _ {} \
+              | xargs -0 awk 'FNR==1 && /^#!.*sh/ { print FILENAME }')
+          docker run --rm -v "$(pwd):/work" dev-tools:latest shellcheck -a -x ${shell_scripts}
+
+      - name: Hotfix - skipped checks notice
+        if: contains(github.event.pull_request.labels.*.name, 'hotfix')
+        run: |
+          echo "::notice title=hotfix label active::Non-critical checks skipped."
+          echo "Skipped: Static analysis (PHPStan)"
+          echo "Running: Prettier, shellcheck, Lint, Architecture check (Deptrac), tests, coverage comparison (informational), functional tests"
+
+      - name: Restore PHPStan cache
+        if: "!contains(github.event.pull_request.labels.*.name, 'hotfix')"
+        # https://github.com/actions/cache
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: var/cache/phpstan
+          key: phpstan-${{ github.ref_name }}-${{ hashFiles('dev-tools/phpstan.dist.neon') }}
+          restore-keys: |
+            phpstan-${{ github.ref_name }}-
+            phpstan-${{ github.base_ref }}-
+            phpstan-main-
+            phpstan-
+
+      - name: Static analysis (PHPStan)
+        if: "!contains(github.event.pull_request.labels.*.name, 'hotfix')"
+        run: |
+          docker compose -f ops/docker/compose.yaml --env-file ops/docker/.env \
+            run --no-build --rm --no-deps -T app \
+            vendor/bin/phpstan analyse -c dev-tools/phpstan.dist.neon
+
+      - name: Restore Deptrac cache
+        # https://github.com/actions/cache
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: var/cache/.deptrac.cache
+          key: deptrac-${{ github.ref_name }}-${{ hashFiles('dev-tools/deptrac.yaml') }}
+          restore-keys: |
+            deptrac-${{ github.ref_name }}-
+            deptrac-${{ github.base_ref }}-
+            deptrac-main-
+            deptrac-
+
+      - name: Architecture check (Deptrac)
+        run: |
+          docker compose -f ops/docker/compose.yaml --env-file ops/docker/.env \
+            run --no-build --rm --no-deps -T app \
+            composer deptrac
+
+      - name: Unit tests
+        run: |
+          mkdir -p var/coverage/php
+          docker compose -f ops/docker/compose.yaml --env-file ops/docker/.env run --no-build --rm --no-deps -T app \
+            vendor/bin/phpunit --configuration=dev-tools/phpunit.dist.xml \
+                               --testsuite Unit \
+                               --coverage-cobertura=var/coverage/php/cobertura.xml
+
+      - name: Parse coverage
+        run: |
+          docker run --rm -v "$(pwd):/work" dev-tools:latest \
+            python3 dev-tools/bin/coverage_ci.py parse \
+              --cobertura var/coverage/php/cobertura.xml \
+              --output var/coverage/php/coverage.json
+
+      - name: Upload coverage artifact
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        # https://github.com/actions/upload-artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: coverage-main
+          path: var/coverage/php/coverage.json
+          retention-days: 90
+
+      - name: Compare coverage
+        if: "github.event_name == 'pull_request'"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p var/coverage/baseline
+          RUN_ID=$(gh run list \
+            --repo "${{ github.repository }}" \
+            --branch "${{ github.base_ref }}" \
+            --workflow ci.yaml \
+            --status success \
+            --limit 1 \
+            --json databaseId \
+            --jq '.[0].databaseId' 2>/dev/null || true)
+          if [ -n "$RUN_ID" ]; then
+            gh run download "$RUN_ID" \
+              --repo "${{ github.repository }}" \
+              --name coverage-main \
+              --dir var/coverage/baseline \
+              2>/dev/null || true
+          fi
+          if [ -f var/coverage/baseline/coverage.json ]; then
+            docker run --rm -v "$(pwd):/work" dev-tools:latest \
+              python3 dev-tools/bin/coverage_ci.py compare \
+                --baseline var/coverage/baseline/coverage.json \
+                --pr var/coverage/php/coverage.json \
+                --base-ref "${{ github.base_ref }}" \
+                --summary-file var/coverage/report.md
+            if [ -f var/coverage/report.md ]; then
+              cat var/coverage/report.md >> "$GITHUB_STEP_SUMMARY"
+            fi
+          else
+            echo "No baseline found — skipping coverage comparison."
+          fi
+
+      - name: Bootstrap test database
+        run: |
+          # traefik is declared external in compose.yaml — create it so compose can attach services
+          docker network create traefik || true
+
+          # Source ops/docker/.env to get DB role names, passwords, POSTGRES_USER, DB_NAME, DB_SCHEMA
+          set -a; source ops/docker/.env; set +a
+
+          # Start db and wait for health
+          docker compose -f ops/docker/compose.yaml --env-file ops/docker/.env up -d db
+          docker compose -f ops/docker/compose.yaml --env-file ops/docker/.env \
+            exec -T db pg_isready -U "${POSTGRES_USER}" --timeout=30
+
+          # Create roles and app schema (idempotent — uses IF NOT EXISTS guards in the SQL)
+          docker compose -f ops/docker/compose.yaml --env-file ops/docker/.env \
+            exec -T db psql -U "${POSTGRES_USER}" \
+              -v "admin_user=${DB_ROLE_ADMIN}" \
+              -v "admin_password=${DB_ROLE_ADMIN_PASSWORD}" \
+              -v "app_user=${DB_ROLE_APP}" \
+              -v "app_password=${DB_ROLE_APP_PASSWORD}" \
+              -v "schema_name=${DB_SCHEMA}" \
+              -v "grant_create_db=off" \
+              -f /dev/stdin < ops/infra/scripts/db-bootstrap.sql
+
+          # Create test database owned by admin role (idempotent)
+          docker compose -f ops/docker/compose.yaml --env-file ops/docker/.env \
+            exec -T db psql -U "${POSTGRES_USER}" \
+              -c "CREATE DATABASE ${DB_NAME}_test OWNER ${DB_ROLE_ADMIN};" || true
+
+          # Run Doctrine migrations against the test database
+          # The when@test block in doctrine.yaml appends _test suffix, targeting app_dev_test.
+          # Pass ADMIN_DATABASE_URL so the migration task has DDL privileges.
+          docker compose -f ops/docker/compose.yaml --env-file ops/docker/.env \
+            run --no-build --rm -T -e APP_ENV=test app \
+            bin/console doctrine:migrations:migrate --no-interaction --allow-no-migration
+
+      - name: Functional tests
+        run: |
+          docker compose -f ops/docker/compose.yaml --env-file ops/docker/.env \
+            run --no-build --rm -T app \
+            vendor/bin/phpunit -c dev-tools/phpunit.dist.xml --testsuite Functional
+
+      - name: Integration tests
+        run: |
+          docker compose -f ops/docker/compose.yaml --env-file ops/docker/.env \
+            run --no-build --rm -T -e APP_ENV=test app \
+            bin/console doctrine:fixtures:load --no-interaction
+          docker compose -f ops/docker/compose.yaml --env-file ops/docker/.env \
+            run --no-build --rm -T app \
+            vendor/bin/phpunit -c dev-tools/phpunit.dist.xml --testsuite Integration
+
+      - name: Check no pending migrations
+        run: |
+          docker compose -f ops/docker/compose.yaml --env-file ops/docker/.env \
+            run --no-build --rm -T -e APP_ENV=test app \
+            bin/console doctrine:migrations:up-to-date
+
+      - name: Validate doctrine schema
+        run: |
+          docker compose -f ops/docker/compose.yaml --env-file ops/docker/.env \
+            run --no-build --rm -T -e APP_ENV=test app \
+            bin/console doctrine:schema:validate
+
+      - name: Lint OpenAPI spec
+        run: |
+          mkdir -p var
+          docker compose -f ops/docker/compose.yaml --env-file ops/docker/.env \
+            run --no-build --rm --no-deps -T app \
+            php bin/console nelmio:apidoc:dump --format=json > var/openapi.json
+          docker run --rm \
+            -v "$(pwd):/work" \
+            dev-tools:latest \
+            spectral lint var/openapi.json --ruleset dev-tools/spectral.yaml
+
+      - name: Shell tests
+        run: docker run --rm -v "$(pwd):/work" dev-tools:latest bash -c 'cd dev-tools && shellspec --kcov tests/shell'
+
+      - name: Save PR metadata
+        if: github.event_name == 'pull_request'
+        run: |
+          printf 'pr_number=%s\nhas_preview=%s\n' \
+            "${{ github.event.number }}" \
+            "${{ contains(github.event.pull_request.labels.*.name, 'preview') }}" \
+            > pr_info.txt
+
+      - name: Upload PR metadata
+        if: github.event_name == 'pull_request'
+        # https://github.com/actions/upload-artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pr-metadata
+          path: pr_info.txt
+          retention-days: 1
+
+  build-prod:
+    needs: quality
+    if: >-
+      github.event_name == 'push' ||
+      contains(github.event.pull_request.labels.*.name, 'preview')
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+
+    steps:
+      - name: Checkout
+        # https://github.com/actions/checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Set up QEMU
+        # https://github.com/docker/setup-qemu-action
+        uses: docker/setup-qemu-action@ce360397dd3f832beb865e1373c09c0e9f86d70a # v4.0.0
+
+      - name: Set up Docker Buildx
+        # https://github.com/docker/setup-buildx-action
+        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
+
+      - name: Configure AWS credentials
+        # https://github.com/aws-actions/configure-aws-credentials
+        uses: aws-actions/configure-aws-credentials@d979d5b3a71173a29b74b5b88418bfda9437d885 # v6.1.1
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to ECR
+        id: login-ecr
+        # https://github.com/aws-actions/amazon-ecr-login
+        uses: aws-actions/amazon-ecr-login@fa648b43de3d4d023bcb3f89ed6940096949c419 # v2.1.5
+
+      - name: Build and push production Docker image
+        # https://github.com/docker/build-push-action
+        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7.2.0
+        with:
+          context: .
+          file: ops/docker/app/Dockerfile
+          target: production
+          platforms: linux/arm64
+          push: true
+          tags: ${{ steps.login-ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}:${{ github.sha }}
+          cache-from: type=gha,scope=app-prod-image
+          cache-to: type=gha,scope=app-prod-image,mode=max
+
+      - name: Tag production image for preview
+        if: github.event_name == 'pull_request'
+        run: |
+          MANIFEST=$(aws ecr batch-get-image \
+            --repository-name "${{ vars.ECR_REPOSITORY }}" \
+            --image-ids imageTag="${{ github.sha }}" \
+            --query 'images[0].imageManifest' \
+            --output text)
+          # IMMUTABLE tags block overwrites, not deletes — remove the previous
+          # pr-N tag first so put-image succeeds on every push to the same PR.
+          aws ecr batch-delete-image \
+            --repository-name "${{ vars.ECR_REPOSITORY }}" \
+            --image-ids imageTag="pr-${{ github.event.number }}" || true
+          aws ecr put-image \
+            --repository-name "${{ vars.ECR_REPOSITORY }}" \
+            --image-tag "pr-${{ github.event.number }}" \
+            --image-manifest "${MANIFEST}"

@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ─── Functions ────────────────────────────────────────────────────────────────
+
+#--------------------------------------------------
+# Function:
+#   githooks::commit_msg::run_commitlint <commit-msg-file>
+#
+# Description:
+#   Strip comment lines from the commit message and pipe it through
+#   commitlint running in a Docker container.
+#
+# Arguments:
+#   <commit-msg-file>  Path to the file containing the commit message
+#
+# Returns:
+#   0 when the commit message passes commitlint
+#   non-zero when the commit message has violations
+#
+# Outputs:
+#   Writes commitlint output (stdout + stderr) to stdout
+#
+# Globals:
+#   N/A
+#
+# Side Effects:
+#   N/A
+#
+# Example:
+#   githooks::commit_msg::run_commitlint "${COMMIT_MSG_FILE}"
+#--------------------------------------------------
+githooks::commit_msg::run_commitlint() {
+    local commit_msg_file
+
+    commit_msg_file="$1"
+
+    sed '/^#/d' "${commit_msg_file}" | docker::dev_tools::run_commitlint 2>&1
+}
+[[ -v TEST_FLAG ]] || readonly -f githooks::commit_msg::run_commitlint
+
+#--------------------------------------------------
+# Function:
+#   githooks::commit_msg::main
+#
+# Description:
+#   Orchestrate the commit-msg check: verify Docker is available, then
+#   validate the commit message against Conventional Commits rules.
+#
+# Arguments:
+#   N/A
+#
+# Returns:
+#   0 when the commit message is valid
+#   1 when Docker is unavailable or the message has violations
+#
+# Outputs:
+#   Writes error details to stderr on failure
+#
+# Globals:
+#   BOLD           (read)
+#   COMMIT_MSG_FILE (read)
+#   GREEN          (read)
+#   GRAY           (read)
+#   ITALIC         (read)
+#   RED            (read)
+#   RESET          (read)
+#   UNDERLINE      (read)
+#
+# Side Effects:
+#   N/A
+#
+# Example:
+#   githooks::commit_msg::main
+#--------------------------------------------------
+githooks::commit_msg::main() {
+    local commit_msg_file
+    local lint_output
+
+    commit_msg_file="$1"
+
+    output::print_pending 'checking commit message format'
+
+    if ! docker::is_installed
+    then
+        output::print_error 'checking commit message format' 'docker is not installed'
+
+        return 1
+    fi
+
+    if ! docker::is_running
+    then
+        output::print_error 'checking commit message format' 'docker is not running'
+
+        return 1
+    fi
+
+    lint_output=''
+    if ! lint_output=$(githooks::commit_msg::run_commitlint "${commit_msg_file}")
+    then
+        lint_output=$(printf '%s' "${lint_output}" | sed '/^npm /d')
+
+        output::print_error 'checking commit message format' 'Commit message does not follow Conventional Commits format.'
+        cat << EOF
+
+  ${BOLD}Expected format:${RESET}  <${BOLD}${GREEN}type${RESET}>: <subject>
+  ${BOLD}With scope:${RESET}       <${BOLD}${GREEN}type${RESET}>(<scope>): <subject>
+  ${BOLD}Breaking change:${RESET}  <${BOLD}${GREEN}type${RESET}>!: <subject>
+
+  ${BOLD}Allowed ${GREEN}types${RESET}${BOLD}:${RESET}  build  chore  ci  docs  feat  fix  perf  refactor  revert  style  test
+
+  ${BOLD}Examples:${RESET}
+    feat: add billing endpoint
+    fix(auth): handle expired token edge case
+    chore: update dependencies
+
+  Edit your commit message and try again.
+
+  ${BOLD}${UNDERLINE}Violations reported:${RESET}
+
+${lint_output}
+
+  ${ITALIC}${GRAY}This error was raised by the commit-msg git hook.${RESET}
+
+EOF
+        return 1
+    fi
+
+    output::print_success 'valid commit message format'
+}
+[[ -v TEST_FLAG ]] || readonly -f githooks::commit_msg::main
+
+# ─── Constants / globals ──────────────────────────────────────────────────────
+
+#COMMIT_MSG_FILE="${1:-}"
+#[[ -v TEST_FLAG ]] || readonly COMMIT_MSG_FILE
+
+if [[ -z "${PROJECT_ROOT:-}" ]]
+then
+    PROJECT_ROOT=
+    PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+
+    [[ -v TEST_FLAG ]] || readonly PROJECT_ROOT
+fi
+
+# ─── Imports ──────────────────────────────────────────────────────────────────
+
+# shellcheck source=colors.sh
+source "${PROJECT_ROOT}/dev-tools/lib/colors.sh"
+# shellcheck source=docker.sh
+source "${PROJECT_ROOT}/dev-tools/lib/docker.sh"
+# shellcheck source=output.sh
+source "${PROJECT_ROOT}/dev-tools/lib/output.sh"
+
+# ─── Execute ──────────────────────────────────────────────────────────────────
+
+[[ "${BASH_SOURCE[0]}" != "$0" ]] || githooks::commit_msg::main "$@"

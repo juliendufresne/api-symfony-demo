@@ -1,0 +1,12 @@
+[tool.pytest.ini_options]
+cache_dir = "../var/cache/.pytest_cache"
+
+[tool.coverage.run]
+source = ["bin"]
+data_file = "../var/coverage/python/.coverage"
+
+[tool.coverage.report]
+show_missing = true
+
+[tool.coverage.html]
+directory = "../var/coverage/python"

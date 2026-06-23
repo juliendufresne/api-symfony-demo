@@ -1,0 +1,21 @@
+--shell bash
+--require spec_helper
+--helperdir tests/shell
+--covdir ../var/coverage/shell
+--reportdir ../var/report/shell
+
+#---------------------------------------
+# KCOV OPTIONS (coverage)
+#---------------------------------------
+
+# Uncomment to see all options
+#--kcov-options "--help --uncommon-options"
+
+# limit folders to faster checks
+--kcov-options '--include-path=./.githooks/,./bin/,./lib/'
+# careful: includes every files. Even non shell ones. Necessary to includes extensionless files
+--kcov-options '--include-pattern=/'
+--kcov-options '--path-strip-level=1'
+#--kcov-options "--exclude-pattern=/.shellcheckrc,/.shellspec,/tests/shell/,../var/,../report/"
+# don't accumulate data from multiple runs
+--kcov-options '--clean'

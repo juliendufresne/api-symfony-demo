@@ -1,0 +1,42 @@
+###> app/app ###
+
+# docker
+/ops/docker/.env.local
+
+# python
+__pycache__/
+
+# shellspec
+/dev-tools/.shellspec-local
+
+# terraform
+*.tfstate
+*.tfstate.*
+
+###< app/app ###
+
+###> friendsofphp/php-cs-fixer ###
+/dev-tools/.php-cs-fixer.php
+###< friendsofphp/php-cs-fixer ###
+
+###> phpstan/phpstan ###
+/dev-tools/phpstan.neon
+###< phpstan/phpstan ###
+
+###> phpunit/phpunit ###
+/dev-tools/phpunit.xml
+###< phpunit/phpunit ###
+
+###> symfony/framework-bundle ###
+/.env.local
+/.env.local.php
+/.env.*.local
+/config/secrets/prod/prod.decrypt.private.php
+/public/bundles/
+/var/
+/vendor/
+###< symfony/framework-bundle ###
+
+###> lexik/jwt-authentication-bundle ###
+/config/jwt/*.pem
+###< lexik/jwt-authentication-bundle ###

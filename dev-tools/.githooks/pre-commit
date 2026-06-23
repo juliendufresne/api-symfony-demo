@@ -1,0 +1,597 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+githooks::pre_commit::non_staged_files::list_untracked() {
+    git -C "${PROJECT_ROOT}" ls-files --others --exclude-standard
+}
+[[ -v TEST_FLAG ]] || readonly -f githooks::pre_commit::non_staged_files::list_untracked
+
+githooks::pre_commit::non_staged_files::backup() {
+    local untracked_files
+
+    if ! git -C "${PROJECT_ROOT}" diff --quiet
+    then
+        git -C "${PROJECT_ROOT}" diff > "${SAVE_DIR}/${PATCH_FILE}"
+        output::print_success 'patch file created'
+        git -C "${PROJECT_ROOT}" checkout -- .
+        output::print_success 'unstaged changes moved'
+    fi
+
+    untracked_files="$(githooks::pre_commit::non_staged_files::list_untracked)"
+    if [[ -n "${untracked_files}" ]]
+    then
+        output::print_pending 'creating a restore point for untracked files'
+        while IFS= read -r relative_path
+        do
+            [[ -n "${relative_path}" ]] || continue
+            mkdir -p "${SAVE_DIR}/$(dirname "${relative_path}")"
+            cp -- "${PROJECT_ROOT}/${relative_path}" "${SAVE_DIR}/${relative_path}"
+            rm -- "${PROJECT_ROOT}/${relative_path}"
+        done <<< "${untracked_files}"
+        output::print_success 'restore point for untracked files created'
+    fi
+}
+[[ -v TEST_FLAG ]] || readonly -f githooks::pre_commit::non_staged_files::backup
+
+githooks::pre_commit::non_staged_files::restore() {
+    local f
+    local rel
+
+    [[ -n "${SAVE_DIR}" && -d "${SAVE_DIR}" ]] || return 0
+
+    output::print_stage '♻️' 'Restoring unstaged/untracked files'
+
+    if [[ -f "${SAVE_DIR}/${PATCH_FILE}" ]]
+    then
+        output::print_pending 're-applying unstaged changes'
+        git -C "${PROJECT_ROOT}" apply "${SAVE_DIR}/${PATCH_FILE}" 2>/dev/null || true
+        output::print_success 'unstaged changes re-applied'
+    fi
+
+    output::print_pending 're-applying untracked files'
+    while IFS= read -r -d '' f
+    do
+        rel="${f#"${SAVE_DIR}"/}"
+        mkdir -p "${PROJECT_ROOT}/$(dirname "${rel}")"
+        cp "${f}" "${PROJECT_ROOT}/${rel}" 2>/dev/null || true
+    done < <(find "${SAVE_DIR}" -type f -not -path "${SAVE_DIR}/.git/*" -print0 2>/dev/null || true)
+    output::print_success 'untracked files re-applied'
+}
+[[ -v TEST_FLAG ]] || readonly -f githooks::pre_commit::non_staged_files::restore
+
+#--------------------------------------------------
+# Function:
+#   githooks::pre_commit::cleanup
+#
+# Description:
+#   EXIT trap: restore untracked files from SAVE_DIR and re-apply
+#   tracked unstaged changes from PATCH_FILE.
+#
+# Arguments:
+#   N/A
+#
+# Returns:
+#   0 Always
+#
+# Outputs:
+#   N/A
+#
+# Globals:
+#   PATCH_FILE   (read)
+#   PROJECT_ROOT (read)
+#   SAVE_DIR     (read)
+#
+# Side Effects:
+#   Copies files from SAVE_DIR back to the working tree
+#   Applies PATCH_FILE to restore tracked unstaged changes
+#
+# Example:
+#   trap githooks::pre_commit::cleanup EXIT
+#--------------------------------------------------
+githooks::pre_commit::cleanup() {
+    local exit_status=${1:-$?}
+
+    output::cleanup || true
+    githooks::pre_commit::non_staged_files::restore || true
+
+    return "${exit_status}"
+}
+[[ -v TEST_FLAG ]] || readonly -f githooks::pre_commit::cleanup
+
+githooks::pre_commit::interrupt() {
+    local exit_status="$1"
+
+    trap - EXIT SIGINT SIGTERM
+    githooks::pre_commit::cleanup "${exit_status}"
+
+    return "${exit_status}"
+}
+[[ -v TEST_FLAG ]] || readonly -f githooks::pre_commit::interrupt
+
+#--------------------------------------------------
+# Function:
+#   githooks::pre_commit::save_dir::init
+#
+# Description:
+#   Initialise the persistent save directory for this hook run.
+#
+# Arguments:
+#   N/A
+#
+# Returns:
+#   0 on success
+#   1 if unstaged changes save dir exists but the .managed sentinel is missing
+#   1 if more than 10 timestamps exist within the same second
+#
+# Outputs:
+#   Progress messages via output::print_*
+#
+# Globals:
+#   PROJECT_ROOT     (read)
+#   SAVE_DIR         (write)
+#   TMPDIR           (read)
+#
+# Side Effects:
+#   Creates SAVE_DIR on the filesystem
+#
+# Example:
+#   githooks::pre_commit::save_dir::init || return 1
+#--------------------------------------------------
+githooks::pre_commit::save_dir::init() {
+    local base_save_dir
+    local candidate
+    local project_save_dir
+    local project_slug
+    local -i suffix
+    local timestamp
+
+    output::print_pending 'initializing save directory for unstaged/untracked files'
+
+    base_save_dir="${TMPDIR:-/tmp}/pre-commit-hook-files"
+    project_slug="${PROJECT_ROOT//\//-}"
+
+    if [[ ! -d "${base_save_dir}" ]]
+    then
+        mkdir -p "${base_save_dir}"
+        touch "${base_save_dir}/.managed"
+    elif [[ ! -f "${base_save_dir}/.managed" ]]
+    then
+        output::print_error 'initializing save directory for unstaged/untracked files' \
+                "directory '${base_save_dir}' exists but is not managed by this hook (missing .managed sentinel) — remove it manually or set TMPDIR to a different location"
+
+        return 1
+    fi
+
+    project_save_dir="${base_save_dir}/${project_slug}"
+    mkdir -p "${project_save_dir}"
+
+    timestamp="$(date +%Y%m%d%H%M%S)"
+    candidate="${project_save_dir}/${timestamp}"
+
+    if [[ -e "${candidate}" ]]
+    then
+        suffix=1
+        while [[ -e "${candidate}-${suffix}" && "${suffix}" -lt 9 ]]
+        do
+            suffix=$(( suffix + 1 ))
+        done
+
+        if [[ -e "${candidate}-${suffix}" ]]
+        then
+            output::print_error 'initializing save directory for unstaged/untracked files' \
+                "directory '${candidate}-${suffix}' exists. This means you've attempted more than 10 commits within the second. Are you human?"
+
+            return 1
+        fi
+
+        candidate="${candidate}-${suffix}"
+    fi
+
+    SAVE_DIR="${candidate}"
+    mkdir -p "${SAVE_DIR}/$(dirname "${PATCH_FILE}")"
+
+    output::print_success "untracked/unstaged files will be saved in ${SAVE_DIR}"
+}
+[[ -v TEST_FLAG ]] || readonly -f githooks::pre_commit::save_dir::init
+
+#--------------------------------------------------
+# Function:
+#   githooks::pre_commit::save_dir::clean_old
+#
+# Description:
+#   Remove the oldest save directories, keeping the last 10 runs per project.
+#
+# Arguments:
+#   N/A
+#
+# Returns:
+#   0 Always
+#
+# Outputs:
+#   Progress messages via output::print_*
+#
+# Globals:
+#   SAVE_DIR (read)
+#
+# Side Effects:
+#   Deletes old SAVE_DIR directories
+#
+# Example:
+#   githooks::pre_commit::save_dir::clean_old
+#--------------------------------------------------
+githooks::pre_commit::save_dir::clean_old() {
+    local -i count
+    local -i i
+    local -a runs
+    local project_save_dir
+    local -i to_delete
+
+    # only clean if we create a new save_dir
+    [[ -n "${SAVE_DIR}" && -d "${SAVE_DIR}" ]] || return 0
+    project_save_dir="$(cd "${SAVE_DIR}/.." && pwd)"
+
+    mapfile -t runs < <(find "${project_save_dir}" -mindepth 1 -maxdepth 1 -type d | sort || true)
+
+    count="${#runs[@]}"
+    to_delete=$(( count - 10 ))
+
+    if [[ "${to_delete}" -le 0 ]]
+    then
+        output::print_success 'no non-staged backups to remove'
+
+        return 0
+    fi
+
+    for (( i = 0; i < to_delete; i++ ))
+    do
+        rm -rf "${runs[${i}]}" 2>/dev/null || true
+        output::print_success "cleaned non-staged session ${runs[${i}]#"${project_save_dir}"/}"
+    done
+}
+[[ -v TEST_FLAG ]] || readonly -f githooks::pre_commit::save_dir::clean_old
+
+#--------------------------------------------------
+# Function:
+#   githooks::pre_commit::has_staged_workflow_changes
+#
+# Description:
+#   Return 0 if the commit includes at least one GitHub Actions workflow
+#   file or the workflow scanner script itself.
+#
+# Arguments:
+#   N/A
+#
+# Returns:
+#   0 when a workflow-related staged file is found
+#   1 when no workflow-related staged files are found
+#
+# Outputs:
+#   N/A
+#
+# Globals:
+#   N/A
+#
+# Side Effects:
+#   N/A
+#
+# Example:
+#   githooks::pre_commit::has_staged_workflow_changes && run_scan
+#--------------------------------------------------
+githooks::pre_commit::has_staged_workflow_changes() {
+    local f
+
+    while IFS= read -r f
+    do
+        [[ -z "${f}" ]] && continue
+        case "${f}" in
+            .github/workflows/*.yaml|dev-tools/bin/github_workflow_scan.py)
+                return 0
+                ;;
+            *)
+                ;;
+        esac
+    done < <(git diff --cached --name-only --diff-filter=ACMR || true)
+
+    return 1
+}
+[[ -v TEST_FLAG ]] || readonly -f githooks::pre_commit::has_staged_workflow_changes
+
+#--------------------------------------------------
+# Function:
+#   githooks::pre_commit::print_fix_summary <linter>...
+#
+# Description:
+#   Print a list of failed checks followed by a numbered step-by-step guide
+#   for resolving the violations.  Steps are aligned by padding each command
+#   to the width of the longest command in the set.
+#
+# Arguments:
+#   <linter>  One or more of: shell, php, prettier, workflows
+#
+# Returns:
+#   0 Always
+#
+# Outputs:
+#   Writes to stdout
+#
+# Globals:
+#   BOLD    (read)
+#   GRAY    (read)
+#   ITALIC  (read)
+#   RED     (read)
+#   RESET   (read)
+#
+# Side Effects:
+#   N/A
+#
+# Example:
+#   githooks::pre_commit::print_fix_summary shell php
+#--------------------------------------------------
+githooks::pre_commit::print_fix_summary() {
+    local annotation
+    local -a annotations
+    local cmd
+    local -a cmds
+    local -i i
+    local linter
+    local -a linters
+    local -i max_len
+    local -i step
+
+    linters=("$@")
+
+    printf '\n  %bThe following checks failed:%b\n' "${BOLD}" "${RESET}"
+    for linter in "${linters[@]}"
+    do
+        case "${linter}" in
+            deptrac)   printf '    %b✗%b make deptrac\n' "${RED}" "${RESET}" ;;
+            php)       printf '    %b✗%b make lint-php\n' "${RED}" "${RESET}" ;;
+            prettier)  printf '    %b✗%b make lint-prettier\n' "${RED}" "${RESET}" ;;
+            shell)     printf '    %b✗%b make lint-shell\n' "${RED}" "${RESET}" ;;
+            workflows) printf '    %b✗%b github workflows\n' "${RED}" "${RESET}" ;;
+            *)
+                printf '    %b✗%b unknown linter "%s" — add a fix helper for it in githooks::pre_commit::print_fix_summary\n' \
+                    "${RED}" "${RESET}" "${linter}"
+                ;;
+        esac
+    done
+
+    cmds+=('git diff > ~/wip.patch && git checkout -- .')
+    annotations+=('save and clear tracked unstaged changes')
+
+    for linter in "${linters[@]}"
+    do
+        case "${linter}" in
+            deptrac)
+                cmds+=('make deptrac')
+                annotations+=('to see dependency violations')
+                ;;
+            php)
+                cmds+=('make fix-php')
+                annotations+=('to fix the violations')
+                ;;
+            prettier)
+                cmds+=('make fix-prettier')
+                annotations+=('to fix the violations')
+                ;;
+            shell)
+                cmds+=('make lint-shell')
+                annotations+=('to see the remaining issues')
+                ;;
+            workflows)
+                cmds+=('make lint-github-workflows')
+                annotations+=('to see the remaining issues')
+                cmds+=('make fix-github-workflows')
+                annotations+=('to fix format violations')
+                ;;
+            *)
+                ;;
+        esac
+    done
+
+    cmds+=('git add -u')
+    annotations+=('re-stage the fixed files')
+    cmds+=('git apply ~/wip.patch && rm ~/wip.patch')
+    annotations+=('restore tracked unstaged changes')
+    cmds+=('git commit')
+    annotations+=('')
+
+    max_len=0
+    for cmd in "${cmds[@]}"
+    do
+        [[ "${#cmd}" -gt "${max_len}" ]] && max_len="${#cmd}"
+    done
+
+    printf '\n  To fix the remaining violations:\n\n'
+
+    step=1
+    for (( i = 0; i < ${#cmds[@]}; i++ ))
+    do
+        cmd="${cmds[${i}]}"
+        annotation="${annotations[${i}]}"
+        if [[ -n "${annotation}" ]]
+        then
+            printf '    %d. %b%-*s%b  %b%b%s%b\n' \
+                "${step}" "${BOLD}" "${max_len}" "${cmd}" "${RESET}" \
+                "${ITALIC}" "${GRAY}" "${annotation}" "${RESET}"
+        else
+            printf '    %d. %b%s%b\n' "${step}" "${BOLD}" "${cmd}" "${RESET}"
+        fi
+        step=$(( step + 1 ))
+    done
+
+    printf '\n'
+}
+[[ -v TEST_FLAG ]] || readonly -f githooks::pre_commit::print_fix_summary
+
+# ─── Main ─────────────────────────────────────────────────────────────────────
+
+#--------------------------------------------------
+# Function:
+#   githooks::pre_commit::main
+#
+# Description:
+#   Orchestrate the pre-commit check: skip when no lintable files are
+#   staged, save and clear unstaged changes, run each linter independently,
+#   check GitHub Actions workflows when relevant files are staged, and report
+#   the outcome.  All linters run regardless of prior failures so the
+#   developer receives a complete picture in a single commit attempt.
+#
+# Arguments:
+#   N/A
+#
+# Returns:
+#   0 when all staged files pass linting
+#   1 when any linter finds violations
+#
+# Outputs:
+#   Writes progress and result messages to stdout via output.sh
+#
+# Globals:
+#   BOLD           (read)
+#   GRAY           (read)
+#   ITALIC         (read)
+#   PATCH_FILE     (write)
+#   RED            (read)
+#   RESET          (read)
+#   SAVE_DIR       (write)
+#
+# Side Effects:
+#   May save and restore tracked unstaged changes and untracked files via cleanup trap
+#
+# Example:
+#   githooks::pre_commit::main
+#--------------------------------------------------
+githooks::pre_commit::main() {
+    local relative_path
+    local -a failed_linters
+    local -i lint_code
+    local lint_output
+
+    trap 'githooks::pre_commit::cleanup "$?"' EXIT
+    trap 'githooks::pre_commit::interrupt 130 || true; exit 130' SIGINT
+    trap 'githooks::pre_commit::interrupt 143 || true; exit 143' SIGTERM
+
+    if ! git diff --quiet || [[ -n "$(githooks::pre_commit::non_staged_files::list_untracked || true)" ]]
+    then
+        output::print_stage '⚙️' 'Preparing pre-commit hook'
+
+        if ! githooks::pre_commit::save_dir::init
+        then
+            return 1
+        fi
+
+        githooks::pre_commit::save_dir::clean_old
+        githooks::pre_commit::non_staged_files::backup
+    fi
+
+    output::print_stage '🧪' 'Checking staged files before commit'
+
+    failed_linters=()
+    # ── lint-php ──────────────────────────────────────────────────────────────
+    lint_code=0
+    output::print_pending 'checking PHP files format'
+    lint_output=$(make lint-php 2>&1) || lint_code=$?
+    if [[ "${lint_code}" -ne 0 ]]
+    then
+        output::print_error 'checking PHP files format' 'PHP style violations found' "${lint_output}"
+        failed_linters+=('php')
+    else
+        output::print_success 'PHP files: no format error'
+    fi
+
+    # ── deptrac ───────────────────────────────────────────────────────────────
+    lint_code=0
+    output::print_pending 'checking PHP layers dependencies'
+    lint_output=$(make deptrac 2>&1) || lint_code=$?
+    if [[ "${lint_code}" -ne 0 ]]
+    then
+        output::print_error 'checking PHP layers dependencies' 'dependencies violations found' "${lint_output}"
+        failed_linters+=('deptrac')
+    else
+        output::print_success 'PHP layers: no dependencies leak'
+    fi
+
+    # ── lint-shell ────────────────────────────────────────────────────────────
+    lint_code=0
+    output::print_pending 'checking shell scripts'
+    lint_output=$(make lint-shell 2>&1) || lint_code=$?
+    if [[ "${lint_code}" -ne 0 ]]
+    then
+        output::print_error 'checking shell scripts' 'shell scripts violations found' "${lint_output}"
+        failed_linters+=('shell')
+    else
+        output::print_success 'shell scripts: no format error'
+    fi
+
+    # ── lint-prettier ─────────────────────────────────────────────────────────
+    lint_code=0
+    output::print_pending 'checking regular files format'
+    lint_output=$(make lint-prettier 2>&1) || lint_code=$?
+    if [[ "${lint_code}" -ne 0 ]]
+    then
+        output::print_error 'checking regular files format' 'Prettier formatting violations found' "${lint_output}"
+        failed_linters+=('prettier')
+    else
+        output::print_success 'regular files: no format error'
+    fi
+
+    # ── github workflows ──────────────────────────────────────────────────────
+    if githooks::pre_commit::has_staged_workflow_changes
+    then
+        lint_code=0
+        output::print_pending 'scanning github workflows'
+        lint_output=$(make lint-github-workflows 2>&1) || lint_code=$?
+        if [[ "${lint_code}" -ne 0 ]]
+        then
+            output::print_error 'github workflows' 'workflow format or structural errors' "${lint_output}"
+            failed_linters+=('workflows')
+        else
+            output::print_success 'github workflows'
+        fi
+    else
+        output::print_success 'no github workflow changes'
+    fi
+
+    githooks::pre_commit::non_staged_files::restore
+
+    if [[ "${#failed_linters[@]}" -gt 0 ]]
+    then
+        githooks::pre_commit::print_fix_summary "${failed_linters[@]}"
+    fi
+
+    if [[ -n "${SAVE_DIR}" ]]
+    then
+        printf '\n  %bBackup available at:%b\n    %s\n\n' "${BOLD}" "${RESET}" "${SAVE_DIR}"
+        # do not restore twice
+        SAVE_DIR=''
+    fi
+
+    [[ "${#failed_linters[@]}" -eq 0 ]] && return 0
+
+    return 1
+}
+[[ -v TEST_FLAG ]] || readonly -f githooks::pre_commit::main
+
+# ─── Constants / globals ──────────────────────────────────────────────────────
+
+# location of patch file relative to SAVE_DIR
+PATCH_FILE='.git/tracked-diff.patch'
+SAVE_DIR=''
+
+if [[ -z "${PROJECT_ROOT:-}" ]]
+then
+    PROJECT_ROOT=
+    PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+
+    [[ -v TEST_FLAG ]] || readonly PROJECT_ROOT
+fi
+
+# ─── Imports ──────────────────────────────────────────────────────────────────
+
+# shellcheck source=output.sh
+source "${PROJECT_ROOT}/dev-tools/lib/output.sh"
+
+# ─── Execute ──────────────────────────────────────────────────────────────────
+
+[[ "${BASH_SOURCE[0]}" != "$0" ]] || githooks::pre_commit::main "$@"

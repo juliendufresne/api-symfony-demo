@@ -1,0 +1,32 @@
+[
+  {
+    "name": "bug",
+    "color": "d73a4a",
+    "description": "Something isn't working"
+  },
+  {
+    "name": "chore",
+    "color": "ededed",
+    "description": "Maintenance: dependency updates, tooling, config"
+  },
+  {
+    "name": "enhancement",
+    "color": "a2eeef",
+    "description": "New feature or improvement"
+  },
+  {
+    "name": "hotfix",
+    "color": "e11d48",
+    "description": "Emergency fix: bypasses non-critical CI checks (PHPStan, coverage gate)"
+  },
+  {
+    "name": "no-ci",
+    "color": "e4e669",
+    "description": "Skip the CI pipeline for this PR"
+  },
+  {
+    "name": "preview",
+    "color": "0075ca",
+    "description": "Trigger preview deployment"
+  }
+]

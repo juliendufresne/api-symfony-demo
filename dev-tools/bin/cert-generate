@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ─── Functions ────────────────────────────────────────────────────────────────
+
+cert::generate::main() {
+    cert::generate
+}
+[[ -v TEST_FLAG ]] || readonly -f cert::generate::main
+
+# ─── Constants / globals ──────────────────────────────────────────────────────
+if [[ -z "${PROJECT_ROOT:-}" ]]
+then
+    PROJECT_ROOT=
+    PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+fi
+
+# ─── Imports ──────────────────────────────────────────────────────────────────
+
+source "${PROJECT_ROOT}/dev-tools/lib/cert-generate.sh"
+
+# ─── Execute ──────────────────────────────────────────────────────────────────
+
+[[ "${BASH_SOURCE[0]}" != "$0" ]] || cert::generate::main "$@"

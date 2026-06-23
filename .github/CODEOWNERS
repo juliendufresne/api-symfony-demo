@@ -1,0 +1,13 @@
+# Replace @org with your actual GitHub organisation slug.
+# Both teams (backend, devops) must exist before these entries are enforced.
+# See: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+
+# Default: backend team reviews everything
+* @org/backend
+
+# CI/CD and infrastructure
+.github/workflows/ @org/devops
+ops/ @org/devops
+
+# Infrastructure docs co-owned
+docs/301-infrastructure.md @org/backend @org/devops

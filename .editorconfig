@@ -1,0 +1,45 @@
+# Notes:
+# - This file is intended to be the same for many projects. It defines some
+#   extension you might not use and that's totally fine.
+# - shell scripts requires 4 spaces indent. They sometimes omit their file
+#   extension which is why default indent_size is 4.
+
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+# includes bash script with no extension
+indent_size = 4
+
+# JavaScript / TypeScript (all variants)
+[*.{js,jsx,ts,tsx,mjs,cjs}]
+indent_size = 2
+
+# Config & data files
+[*.{json,json5,neon,yaml,yml}]
+indent_size = 2
+
+[*.{html,htm,xml}]
+indent_size = 2
+
+# Markdown (keep trailing spaces for line breaks)
+[*.md]
+indent_size = 2
+trim_trailing_whitespace = false
+
+# Terraform files
+[*.tf]
+indent_size = 2
+
+# Makefiles MUST use tabs
+[Makefile]
+indent_style = tab
+
+# PHP projects conventions
+
+[composer.json]
+indent_size = 4

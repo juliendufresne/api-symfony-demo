@@ -1,0 +1,28 @@
+# Shared Traefik reverse proxy — start once, shared across all local projects.
+# Run: docker compose -f ops/docker/traefik/compose.yaml up -d
+# This file CREATES the traefik network (not external).
+
+services:
+  traefik:
+    image: traefik:v3
+    container_name: traefik
+    command:
+      - '--entrypoints.web.address=:80'
+      - '--entrypoints.websecure.address=:443'
+      - '--providers.docker=true'
+      - '--providers.docker.exposedbydefault=false'
+      - '--providers.file.directory=/dynamic'
+      - '--providers.file.watch=true'
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ${HOME}/.local/share/local-dev/certs:/certs:ro
+      - ${HOME}/.local/share/local-dev/config:/dynamic:ro
+    networks:
+      - traefik
+
+networks:
+  traefik:
+    name: traefik

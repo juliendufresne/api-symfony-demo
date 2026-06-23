@@ -1,0 +1,7 @@
+framework:
+  serializer:
+    default_context:
+      # All DateTimeImmutable / DateTime values are serialized as ISO 8601
+      # with timezone offset (e.g. 2026-01-01T00:00:00+00:00).
+      # Never use epoch timestamps in REST responses.
+      datetime_format: "Y-m-d\\TH:i:sP"

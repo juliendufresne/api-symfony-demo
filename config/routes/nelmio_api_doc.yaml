@@ -1,0 +1,20 @@
+# Expose your documentation as JSON swagger compliant
+# The API is served on a dedicated subdomain (api.domain.com), so no /api/ prefix is needed.
+when@dev:
+  app.swagger:
+    path: /doc.json
+    methods: GET
+    defaults: { _controller: nelmio_api_doc.controller.swagger }
+
+  # Scalar API
+  # Access at https://<domain>/doc
+  app.scalar:
+    path: /doc
+    methods: GET
+    defaults: { _controller: nelmio_api_doc.controller.scalar }
+
+#  # Swagger UI
+#  app.swagger_ui:
+#    path: /doc
+#    methods: GET
+#    defaults: { _controller: nelmio_api_doc.controller.swagger_ui }

@@ -1,0 +1,97 @@
+# .github/workflows/composer-version-check.yaml
+# Detects when composer:latest has bumped to a new major version beyond the used version.
+# - Runs weekly; caches the detected major version to suppress duplicate alerts.
+# - No action when composer:latest and the used version share the same major version.
+# - Creates a GitHub Issue to notify the team when a major version bump is detected.
+name: Composer Version Check
+
+on:
+  schedule:
+    - cron: '0 9 * * 1'
+  workflow_dispatch:
+
+jobs:
+  check-version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    env:
+      USED_MAJOR_VERSION: 2
+
+    steps:
+      - name: Get composer:latest version
+        id: latest
+        run: |
+          VERSION=$(docker run --rm composer:latest composer --version 2>/dev/null \
+              | grep -oP '\d+\.\d+\.\d+' | head -1 || true)
+          echo "LATEST_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "LATEST_MAJOR_VERSION=$(echo "$VERSION" | cut -d. -f1)" >> "$GITHUB_ENV"
+
+      - name: Get used composer version
+        id: used-version
+        run: |
+          VERSION=$(docker run --rm composer:"${USED_MAJOR_VERSION}" composer --version 2>/dev/null \
+              | grep -oP '\d+\.\d+\.\d+' | head -1 || true)
+          printf 'USED_VERSION=%s\n' "${VERSION}" >> "$GITHUB_ENV"
+          major="$(echo "${VERSION}" | cut -d. -f1)"
+          if [[ "${major}" != "${USED_MAJOR_VERSION}" ]]
+          then
+            echo "Used composer version detection failed. Aborting" >&2
+            printf 'expected major version: %s\n' "${USED_MAJOR_VERSION}" >&2
+            printf 'detected major version: %s\n' "${major}" >&2
+            exit 1
+          fi
+
+      - name: Validate version detection
+        run: |
+          if [[ -z "${LATEST_VERSION}" || -z "${USED_VERSION}" ]]
+          then
+              echo "Failed to detect Composer versions. Aborting" >&2
+              printf "composer:latest = %s\n" "${LATEST_VERSION:-(unknown)}"
+              printf "composer:%s      = %s\n" "${USED_MAJOR_VERSION}" "${USED_VERSION:-(unknown)}"
+              exit 1
+          fi
+          printf "composer:latest = %s\n" "${LATEST_VERSION}"
+          printf "composer:%s      = %s\n" "${USED_MAJOR_VERSION}" "${USED_VERSION}"
+
+      - name: Restore version cache
+        id: cache
+        # https://github.com/actions/cache
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: .composer-latest-major
+          key: composer-latest-major-${{ env.LATEST_MAJOR_VERSION }}
+
+      - name: Create issue on major version bump
+        if: steps.cache.outputs.cache-hit != 'true' && env.LATEST_MAJOR_VERSION != env.USED_MAJOR_VERSION
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            printf '## Composer Major Version Bump Detected\n\n'
+            printf 'Docker image `composer:latest` version resolves to **v%s**, a different major version than `composer:%d` (**v%s**).\n\n' \
+              "${LATEST_VERSION}" "${USED_MAJOR_VERSION}" "${USED_VERSION}"
+            printf '### Action Required\n'
+            printf '1. Review the composer %s.x changelog for breaking changes.\n' \
+              "${LATEST_MAJOR_VERSION}"
+            printf '2. Update the `composer:%s` pin to `composer:%s` in `docker/app/Dockerfile` if the upgrade is approved:\n' \
+              "${USED_MAJOR_VERSION}" "${LATEST_MAJOR_VERSION}"
+            printf '3. Update the `USED_MAJOR_VERSION: %s` pin to `USED_MAJOR_VERSION: %s` if the upgrade is approved:\n' \
+              "${USED_MAJOR_VERSION}" "${LATEST_MAJOR_VERSION}"
+            printf '    -  in `.github/workflows/composer-version-check.yaml`\n'
+            printf '    -  in `.github/workflows/security.yaml`\n'
+            printf '4. Close this issue once the pin is updated.\n\n'
+            printf '_Detected by the [Composer Version Check](%s) workflow._\n' \
+              "${RUN_URL}"
+          } > /tmp/issue-body.md
+
+          gh issue create \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "composer:latest has bumped to v${LATEST_MAJOR_VERSION} (was v${USED_MAJOR_VERSION})" \
+              --body-file /tmp/issue-body.md
+
+      - name: Write cache marker
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: echo "${LATEST_VERSION}" > .composer-latest-major

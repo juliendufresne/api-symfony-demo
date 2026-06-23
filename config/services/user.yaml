@@ -1,0 +1,58 @@
+# yaml-language-server: $schema=../../vendor/symfony/dependency-injection/Loader/schema/services.schema.json
+services:
+  _defaults:
+    autowire: true
+    autoconfigure: true
+
+  App\User\Domain\Repository\UserEventRepositoryInterface: '@App\User\Infrastructure\Doctrine\DoctrineUserEventRepository'
+  App\User\Domain\Repository\UserProjectionRepositoryInterface: '@App\User\Infrastructure\Doctrine\DoctrineUserProjectionRepository'
+  App\User\Domain\Repository\EmailEventRepositoryInterface: '@App\User\Infrastructure\Doctrine\DoctrineEmailEventRepository'
+
+  email.event_store:
+    class: App\SharedKernel\Infrastructure\Doctrine\DoctrineEventStore
+    arguments:
+      $connection: '@doctrine.dbal.default_connection'
+      $tableName: 'email_events'
+      $aggregateTypeCast: 'email_events_aggregate_type'
+      $aggregateIdCast: 'email_type'
+      $eventClassMap:
+        email-reserved: App\User\Domain\Event\EmailReserved
+        email-released: App\User\Domain\Event\EmailReleased
+        email-claimed: App\User\Domain\Event\EmailClaimed
+
+  App\User\Infrastructure\Doctrine\DoctrineEmailEventRepository:
+    arguments:
+      $eventStore: '@email.event_store'
+
+  user.event_store:
+    class: App\SharedKernel\Infrastructure\Doctrine\DoctrineEventStore
+    arguments:
+      $connection: '@doctrine.dbal.default_connection'
+      $tableName: 'user_events'
+      $aggregateTypeCast: 'user_events_aggregate_type'
+      $eventClassMap:
+        user-registered: App\User\Domain\Event\UserRegistered
+
+  App\User\Infrastructure\Doctrine\DoctrineUserEventRepository:
+    arguments:
+      $eventStore: '@user.event_store'
+
+  App\User\Application\Command\RegisterUser\RegisterUserCommandHandler:
+    tags:
+      - { name: messenger.message_handler, bus: command.bus }
+
+  App\User\Application\EventProjection\UpdateUserProjectionHandler:
+    arguments:
+      $eventStore: '@user.event_store'
+    tags:
+      - { name: messenger.message_handler, bus: command.bus }
+
+  App\User\Application\Query\GetUser\GetUserQueryHandler:
+    tags:
+      - { name: messenger.message_handler, bus: query.bus }
+
+  App\User\Application\Query\ListUsers\ListUsersQueryHandler:
+    tags:
+      - { name: messenger.message_handler, bus: query.bus }
+
+parameters: {}
